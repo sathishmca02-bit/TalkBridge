@@ -1,0 +1,141 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Core language and voice preferences for a TalkBridge AI user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nativeLanguage": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "targetLanguage": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "voiceMode": { "type": "string", "enum": ["mirror", "preset_fallback"] },
+        "matchedPresetVoice": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "avatarUrl": { "type": "string", "maxLength": 512 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "nativeLanguage", "targetLanguage", "voiceMode", "matchedPresetVoice", "createdAt", "updatedAt"]
+    },
+    "UserPrivateSettings": {
+      "title": "UserPrivateSettings",
+      "description": "Private PII, privacy toggles, and subscription tier for a user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "planTier": { "type": "string", "enum": ["starter", "pro", "enterprise"] },
+        "saveTranscriptsByDefault": { "type": "boolean" },
+        "recordCallsByDefault": { "type": "boolean" },
+        "noiseSuppression": { "type": "boolean" },
+        "echoCancellation": { "type": "boolean" },
+        "autoDetectSource": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "planTier", "saveTranscriptsByDefault", "recordCallsByDefault", "noiseSuppression", "echoCancellation", "autoDetectSource", "createdAt", "updatedAt"]
+    },
+    "VoiceProfile": {
+      "title": "VoiceProfile",
+      "description": "Authorized voice enrollment metadata and acoustic profile reference with explicit consent.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "consentGranted": { "type": "boolean" },
+        "consentText": { "type": "string", "minLength": 10, "maxLength": 300 },
+        "sampleDurationMs": { "type": "integer" },
+        "detectedPitchHz": { "type": "number" },
+        "vocalTimbre": { "type": "string", "enum": ["warm", "bright", "deep", "balanced"] },
+        "matchedVoiceId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "matchedVoiceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "replicationTier": { "type": "string", "enum": ["gemini_mirror_and_preset_fallback"] },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "label", "consentGranted", "consentText", "sampleDurationMs", "detectedPitchHz", "vocalTimbre", "matchedVoiceId", "matchedVoiceName", "replicationTier", "status", "createdAt", "updatedAt"]
+    },
+    "Contact": {
+      "title": "Contact",
+      "description": "Saved bilingual contact for quick calling.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "handle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phoneNumber": { "type": "string", "maxLength": 32 },
+        "nativeLanguage": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "preferredTargetLanguage": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "avatarUrl": { "type": "string", "maxLength": 512 },
+        "isFavorite": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "handle", "nativeLanguage", "preferredTargetLanguage", "avatarUrl", "isFavorite", "createdAt", "updatedAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Summary of a completed translated call or interpreter session.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "peerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "peerLanguage": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "userLanguage": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "direction": { "type": "string", "enum": ["outgoing", "incoming", "bridge"] },
+        "durationSec": { "type": "integer" },
+        "avgLatencyMs": { "type": "integer" },
+        "translationEnabled": { "type": "boolean" },
+        "voiceModeUsed": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "turnCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "peerName", "peerLanguage", "userLanguage", "callType", "direction", "durationSec", "avgLatencyMs", "translationEnabled", "voiceModeUsed", "turnCount", "createdAt"]
+    },
+    "CallTranscriptSegment": {
+      "title": "CallTranscriptSegment",
+      "description": "Single translated utterance turn inside a call history record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "speakerLabel": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "sourceLang": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "targetLang": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "originalText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "translatedText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "latencyMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "callId", "speakerLabel", "sourceLang", "targetLang", "originalText", "translatedText", "latencyMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "User language and voice mode profile (owner-scoped)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateSettings" },
+      "description": "Private user PII, audio processing preferences, and plan tier."
+    },
+    "/users/{userId}/voiceProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/VoiceProfile" },
+      "description": "Authorized voice enrollment profiles with explicit consent."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/Contact" },
+      "description": "Saved contacts with preferred languages."
+    },
+    "/users/{userId}/callHistory/{callId}": {
+      "schema": { "$ref": "#/entities/CallRecord" },
+      "description": "Call history metadata and translation metrics."
+    },
+    "/users/{userId}/callHistory/{callId}/segments/{segmentId}": {
+      "schema": { "$ref": "#/entities/CallTranscriptSegment" },
+      "description": "Individual translated speech segments belonging to a call record."
+    }
+  }
+}

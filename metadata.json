@@ -1,0 +1,6 @@
+{
+  "name": "TalkBridge AI",
+  "description": "Real-time multilingual voice translation and WebRTC calling platform powered by Gemini Live.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

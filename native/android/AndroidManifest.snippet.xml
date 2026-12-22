@@ -1,0 +1,32 @@
+<!--
+  TalkBridge AI — Android Capacitor Manifest Snippet
+  After running:
+    npx cap add android
+  1. Copy TalkBridgeCallScreeningService.kt and TalkBridgePhonePlugin.kt into:
+     android/app/src/main/java/ai/talkbridge/mobile/
+  2. Register TalkBridgePhonePlugin in your MainActivity.java/kt (Capacitor auto-discovers @CapacitorPlugin in newer versions, or call registerPlugin(TalkBridgePhonePlugin.class)).
+  3. Merge the permissions and <service> block below into android/app/src/main/AndroidManifest.xml:
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Required for SIM call ring detection & popup notifications -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <application>
+        <!-- Android 10+ (API 29+) Call Screening Service for automatic SIM incoming popups -->
+        <service
+            android:name="ai.talkbridge.mobile.TalkBridgeCallScreeningService"
+            android:permission="android.permission.BIND_SCREENING_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

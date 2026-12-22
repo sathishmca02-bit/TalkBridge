@@ -1,0 +1,246 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidLangCode(code) {
+      return code is string && code.size() >= 2 && code.size() <= 16 && code.matches('^[a-zA-Z\\-]+$');
+    }
+
+    // Validation Blueprints
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'nativeLanguage', 'targetLanguage', 'voiceMode', 'matchedPresetVoice', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'nativeLanguage', 'targetLanguage', 'voiceMode', 'matchedPresetVoice', 'avatarUrl', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isValidLangCode(data.nativeLanguage)
+        && isValidLangCode(data.targetLanguage)
+        && data.voiceMode in ['mirror', 'preset_fallback']
+        && data.matchedPresetVoice is string && data.matchedPresetVoice.size() >= 1 && data.matchedPresetVoice.size() <= 64
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 512))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateSettings(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'planTier', 'saveTranscriptsByDefault', 'recordCallsByDefault', 'noiseSuppression', 'echoCancellation', 'autoDetectSource', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'planTier', 'saveTranscriptsByDefault', 'recordCallsByDefault', 'noiseSuppression', 'echoCancellation', 'autoDetectSource', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 160
+        && data.planTier in ['starter', 'pro', 'enterprise']
+        && data.saveTranscriptsByDefault is bool
+        && data.recordCallsByDefault is bool
+        && data.noiseSuppression is bool
+        && data.echoCancellation is bool
+        && data.autoDetectSource is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'label', 'consentGranted', 'consentText', 'sampleDurationMs', 'detectedPitchHz', 'vocalTimbre', 'matchedVoiceId', 'matchedVoiceName', 'replicationTier', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'label', 'consentGranted', 'consentText', 'sampleDurationMs', 'detectedPitchHz', 'vocalTimbre', 'matchedVoiceId', 'matchedVoiceName', 'replicationTier', 'status', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.consentGranted is bool && data.consentGranted == true
+        && data.consentText is string && data.consentText.size() >= 10 && data.consentText.size() <= 300
+        && data.sampleDurationMs is int && data.sampleDurationMs >= 500 && data.sampleDurationMs <= 120000
+        && data.detectedPitchHz is number && data.detectedPitchHz >= 50 && data.detectedPitchHz <= 600
+        && data.vocalTimbre in ['warm', 'bright', 'deep', 'balanced']
+        && data.matchedVoiceId is string && data.matchedVoiceId.size() >= 1 && data.matchedVoiceId.size() <= 64
+        && data.matchedVoiceName is string && data.matchedVoiceName.size() >= 1 && data.matchedVoiceName.size() <= 80
+        && data.replicationTier == 'gemini_mirror_and_preset_fallback'
+        && data.status in ['active', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContact(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'handle', 'nativeLanguage', 'preferredTargetLanguage', 'avatarUrl', 'isFavorite', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'handle', 'phoneNumber', 'nativeLanguage', 'preferredTargetLanguage', 'avatarUrl', 'isFavorite', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 80
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32))
+        && isValidLangCode(data.nativeLanguage)
+        && isValidLangCode(data.preferredTargetLanguage)
+        && data.avatarUrl is string && data.avatarUrl.size() <= 512
+        && data.isFavorite is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'peerName', 'peerLanguage', 'userLanguage', 'callType', 'direction', 'durationSec', 'avgLatencyMs', 'translationEnabled', 'voiceModeUsed', 'turnCount', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'peerName', 'peerLanguage', 'userLanguage', 'callType', 'direction', 'durationSec', 'avgLatencyMs', 'translationEnabled', 'voiceModeUsed', 'turnCount', 'createdAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.peerName is string && data.peerName.size() >= 1 && data.peerName.size() <= 80
+        && isValidLangCode(data.peerLanguage)
+        && isValidLangCode(data.userLanguage)
+        && data.callType in ['voice', 'video']
+        && data.direction in ['outgoing', 'incoming', 'bridge']
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400
+        && data.avgLatencyMs is int && data.avgLatencyMs >= 0 && data.avgLatencyMs <= 60000
+        && data.translationEnabled is bool
+        && data.voiceModeUsed is string && data.voiceModeUsed.size() >= 1 && data.voiceModeUsed.size() <= 64
+        && data.turnCount is int && data.turnCount >= 0 && data.turnCount <= 10000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTranscriptSegment(data, userId, callId) {
+      return data.keys().hasAll(['uid', 'callId', 'speakerLabel', 'sourceLang', 'targetLang', 'originalText', 'translatedText', 'latencyMs', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'callId', 'speakerLabel', 'sourceLang', 'targetLang', 'originalText', 'translatedText', 'latencyMs', 'createdAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.callId is string && data.callId == callId && isValidId(data.callId)
+        && data.speakerLabel is string && data.speakerLabel.size() >= 1 && data.speakerLabel.size() <= 64
+        && isValidLangCode(data.sourceLang)
+        && isValidLangCode(data.targetLang)
+        && data.originalText is string && data.originalText.size() >= 1 && data.originalText.size() <= 2000
+        && data.translatedText is string && data.translatedText.size() >= 1 && data.translatedText.size() <= 2000
+        && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 60000
+        && data.createdAt is timestamp;
+    }
+
+    // Collection Match Rules
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'nativeLanguage', 'targetLanguage', 'voiceMode', 'matchedPresetVoice', 'avatarUrl', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'profile';
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'profile'
+          && isValidUserPrivateSettings(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'profile'
+          && isValidUserPrivateSettings(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['saveTranscriptsByDefault', 'recordCallsByDefault', 'noiseSuppression', 'echoCancellation', 'autoDetectSource', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && docId == 'profile';
+      }
+
+      match /voiceProfiles/{profileId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(profileId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(profileId)
+          && isValidVoiceProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(profileId)
+          && isValidVoiceProfile(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'sampleDurationMs', 'detectedPitchHz', 'vocalTimbre', 'matchedVoiceId', 'matchedVoiceName', 'status', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(profileId);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(contactId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(contactId)
+          && isValidContact(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(contactId)
+          && isValidContact(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'phoneNumber', 'nativeLanguage', 'preferredTargetLanguage', 'avatarUrl', 'isFavorite', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(contactId);
+      }
+
+      match /callHistory/{callId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(callId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(callId)
+          && isValidCallRecord(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(callId);
+
+        match /segments/{segmentId} {
+          allow get: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(callId)
+            && isValidId(segmentId)
+            && get(/databases/$(database)/documents/users/$(userId)/callHistory/$(callId)).data.uid == request.auth.uid;
+          allow list: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(callId)
+            && existing().uid == request.auth.uid
+            && get(/databases/$(database)/documents/users/$(userId)/callHistory/$(callId)).data.uid == request.auth.uid;
+          allow create: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(callId)
+            && isValidId(segmentId)
+            && isValidTranscriptSegment(incoming(), userId, callId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/callHistory/$(callId))
+            && get(/databases/$(database)/documents/users/$(userId)/callHistory/$(callId)).data.uid == request.auth.uid;
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(callId) && isValidId(segmentId);
+        }
+      }
+    }
+  }
+}
