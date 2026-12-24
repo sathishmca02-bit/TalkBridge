@@ -61,6 +61,21 @@ function pcm24kToMulaw8kBase64(pcmBase64: string): string {
   return out.toString('base64');
 }
 
+function computePcm16Base64Rms(base64: string): number {
+  const buf = Buffer.from(base64, 'base64');
+  const samples = Math.floor(buf.length / 2);
+  if (samples === 0) return 0;
+  let sum = 0;
+  const step = samples > 2000 ? 2 : 1;
+  let count = 0;
+  for (let i = 0; i < samples; i += step) {
+    const v = buf.readInt16LE(i * 2) / 32768;
+    sum += v * v;
+    count++;
+  }
+  return Math.sqrt(sum / Math.max(1, count));
+}
+
 // Dedicated module-scope Gemini clients (v1beta required for Live API & Audio TTS/Transcribe)
 const liveAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -81,6 +96,76 @@ const audioAi = new GoogleGenAI({
     },
   },
 });
+
+const textAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const SUPPORTED_CODE_SET = new Set(SUPPORTED_LANGUAGES.map((l) => l.code));
+
+function normalizeIsoLangCode(raw?: string | null): string | null {
+  if (!raw) return null;
+  const base = raw.trim().toLowerCase().split(/[-_]/)[0];
+  if (!base || base === 'auto' || base === 'und') return null;
+  return SUPPORTED_CODE_SET.has(base) ? base : base.slice(0, 8);
+}
+
+function quickScriptLangDetect(text: string): string | null {
+  const clean = text.trim();
+  if (!clean) return null;
+  if (/[\u0B80-\u0BFF]/.test(clean)) return 'ta';
+  if (/[\u0900-\u097F]/.test(clean)) return 'hi';
+  if (/[\u0C00-\u0C7F]/.test(clean)) return 'te';
+  if (/[\u0D00-\u0D7F]/.test(clean)) return 'ml';
+  if (/[\u0C80-\u0CFF]/.test(clean)) return 'kn';
+  if (/[\u0980-\u09FF]/.test(clean)) return 'bn';
+  if (/[\u0600-\u06FF]/.test(clean)) return 'ar';
+  if (/[\u3040-\u30FF]/.test(clean)) return 'ja';
+  if (/[\uAC00-\uD7AF]/.test(clean)) return 'ko';
+  if (/[\u4E00-\u9FFF]/.test(clean)) return 'zh';
+  if (/[\u0400-\u04FF]/.test(clean)) return 'ru';
+  return null;
+}
+
+async function detectLanguageCodeFromText(text: string): Promise<string | null> {
+  const clean = text.trim();
+  if (clean.length < 3) return null;
+
+  const quick = quickScriptLangDetect(clean);
+  if (quick) return quick;
+
+  if (!process.env.GEMINI_API_KEY) return null;
+  try {
+    const interaction = await textAi.interactions.create({
+      model: 'gemini-helium',
+      input: `Identify the ISO 639-1 language code of this spoken transcript: "${clean.slice(0, 240)}"`,
+      system_instruction:
+        'Return only the two-letter ISO 639-1 language code (e.g. en, fr, de, es, pt, hi, ta).',
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            languageCode: { type: 'string' },
+          },
+          required: ['languageCode'],
+        },
+      },
+    });
+    const parsed = JSON.parse(interaction.output_text || '{}') as { languageCode?: string };
+    const code = String(parsed.languageCode || '').toLowerCase().slice(0, 2);
+    return SUPPORTED_CODE_SET.has(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
 
 // Simple sliding-window rate limiter per IP
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -413,6 +498,67 @@ app.post('/api/tts/preview', requireAuth, rateLimit(20), async (req: AuthRequest
   }
 });
 
+app.post('/api/translate-text', requireAuth, rateLimit(40), async (req: AuthRequest, res) => {
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({ error: 'Gemini API key is not configured on the server.' });
+    return;
+  }
+  const { text, sourceLang, targetLang } = req.body as {
+    text?: string;
+    sourceLang?: string;
+    targetLang?: string;
+  };
+  const cleanText = String(text || '').trim().slice(0, 800);
+  if (!cleanText) {
+    res.status(400).json({ error: 'Message text is required.' });
+    return;
+  }
+  const tgtCode = normalizeIsoLangCode(targetLang) || 'en';
+  const srcCode = normalizeIsoLangCode(sourceLang);
+  const srcLabel = srcCode ? getLanguageByCode(srcCode).name : 'Auto-Detected Language';
+  const tgtLabel = getLanguageByCode(tgtCode).name;
+
+  try {
+    const interaction = await textAi.interactions.create({
+      model: 'gemini-helium',
+      input: `Translate this spoken/chat message from ${srcLabel} to ${tgtLabel} naturally for a live phone conversation: "${cleanText}"`,
+      system_instruction:
+        'You are a natural real-time conversational translator. Translate accurately, concisely, and naturally into the requested target language. Return JSON with translatedText and detectedSourceLang (two-letter ISO 639-1 code).',
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            translatedText: { type: 'string' },
+            detectedSourceLang: { type: 'string' },
+          },
+          required: ['translatedText', 'detectedSourceLang'],
+        },
+      },
+    });
+    const parsed = JSON.parse(interaction.output_text || '{}') as {
+      translatedText?: string;
+      detectedSourceLang?: string;
+    };
+    const translatedText = String(parsed.translatedText || '').trim() || cleanText;
+    const detectedSourceLang =
+      normalizeIsoLangCode(parsed.detectedSourceLang) || srcCode || 'auto';
+
+    res.json({
+      translatedText,
+      detectedSourceLang,
+      targetLang: tgtCode,
+    });
+  } catch (err) {
+    console.error('Text translation failed:', err);
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to translate message right now.',
+    });
+  }
+});
+
 // Create HTTP server so Express and WebSocket share port 3000
 const server = http.createServer(app);
 
@@ -438,6 +584,15 @@ interface LiveTranslationBridge {
   pendingAudio: string[];
   lastAudioAt: number;
   closed: boolean;
+  cleanup?: () => void;
+}
+
+interface CompanionTurnState {
+  userLang: string;
+  activePartnerLang: string;
+  owner: 'user' | 'receiver' | null;
+  ownerExpiresAt: number;
+  switchingPartnerLang: boolean;
 }
 
 const peers = new Map<string, ConnectedPeer>();
@@ -510,83 +665,63 @@ function broadcastPresence() {
   }
 }
 
-async function startLiveSessionForPeer(
+function closePeerChannelBridges(peer: ConnectedPeer, baseChannelKey: string) {
+  for (const [key, bridge] of peer.liveSessions.entries()) {
+    if (key === baseChannelKey || key.startsWith(`${baseChannelKey}:`)) {
+      bridge.closed = true;
+      bridge.pendingAudio = [];
+      try {
+        bridge.cleanup?.();
+      } catch {
+        // ignore
+      }
+      try {
+        bridge.session?.close();
+      } catch {
+        // ignore close errors
+      }
+      bridge.session = null;
+      peer.liveSessions.delete(key);
+    }
+  }
+}
+
+async function connectSingleTranslateBridge(
   peer: ConnectedPeer,
   params: {
-    channelKey: string;
+    storageKey: string;
+    emitChannelKey: string;
     sourceLang: string;
     targetLang: string;
-    mode?: 'translate' | 'companion';
+    speakerRole: 'user' | 'receiver';
     voiceMode: 'mirror' | 'preset_fallback';
     presetVoiceName?: string;
     forwardToClientId?: string | null;
+    notifyReady?: boolean;
+    turnState?: CompanionTurnState;
+    onPartnerLangDetected?: (detectedCode: string) => void;
+    onInputTranscriptFinal?: (text: string, detectedLang: string | null) => void;
   },
 ) {
-  const existingBridge = peer.liveSessions.get(params.channelKey);
-  if (existingBridge) {
-    existingBridge.closed = true;
-    try {
-      existingBridge.session?.close();
-    } catch {
-      // ignore close errors
-    }
-    peer.liveSessions.delete(params.channelKey);
-  }
+  const concreteTargetLang =
+    !params.targetLang || params.targetLang === 'auto'
+      ? params.sourceLang === 'en'
+        ? 'ta'
+        : 'en'
+      : params.targetLang;
 
-  if (!process.env.GEMINI_API_KEY) {
-    sendJson(peer.ws, {
-      type: 'translate:error',
-      channelKey: params.channelKey,
-      error: 'GEMINI_API_KEY is missing on the server.',
-    });
-    return;
-  }
+  // CRITICAL: Omitting speechConfig lets gemini-4-live-translate natively mirror each speaker's OG voice
+  const config: Record<string, unknown> = {
+    responseModalities: [Modality.AUDIO],
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+    translationConfig: {
+      targetLanguageCode: concreteTargetLang,
+      echoTargetLanguage: false,
+    },
+  };
 
-  const isCompanion = params.mode === 'companion';
-  const langA = getLanguageByCode(params.sourceLang).name;
-  const isAutoPartner = !params.targetLang || params.targetLang === 'auto';
-  const concreteTargetLang = isAutoPartner
-    ? params.sourceLang === 'en'
-      ? 'ta'
-      : 'en'
-    : params.targetLang;
-  const langB = getLanguageByCode(concreteTargetLang).name;
-
-  const modelName = isCompanion ? 'gemini-4-live' : 'gemini-4-live-translate';
-  const config: Record<string, unknown> = isCompanion
-    ? {
-        responseModalities: [Modality.AUDIO],
-        inputAudioTranscription: {},
-        outputAudioTranscription: {},
-        systemInstruction:
-          `You are a live simultaneous phone-call interpreter for a user whose native language is ${langA}. ` +
-          `Listen continuously and automatically track the other caller's language (${
-            isAutoPartner
-              ? `auto-detect whichever non-${langA} language they speak, such as English, Hindi, Telugu, Malayalam, Kannada, French, Arabic, Spanish, Japanese, etc.; assume ${langB} only if they haven't spoken yet`
-              : `start with ${langB}, and if they speak a different non-${langA} language, automatically switch to that detected language`
-          }). ` +
-          `Rule 1: Whenever someone speaks ANY language other than ${langA}, remember that language as the other caller's language, and immediately speak ONLY the natural ${langA} translation. ` +
-          `Rule 2: Whenever someone speaks ${langA}, immediately translate and speak ONLY in the other caller's detected language. ` +
-          `Do not add greetings, explanations, or commentary—speak only the pure translation.`,
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: params.presetVoiceName || 'Zephyr',
-            },
-          },
-        },
-      }
-    : {
-        responseModalities: [Modality.AUDIO],
-        inputAudioTranscription: {},
-        outputAudioTranscription: {},
-        translationConfig: {
-          targetLanguageCode: concreteTargetLang,
-          echoTargetLanguage: false,
-        },
-      };
-
-  if (!isCompanion && params.voiceMode === 'preset_fallback' && params.presetVoiceName) {
+  if (params.voiceMode === 'preset_fallback' && params.presetVoiceName) {
     config.speechConfig = {
       voiceConfig: {
         prebuiltVoiceConfig: {
@@ -596,141 +731,384 @@ async function startLiveSessionForPeer(
     };
   }
 
+  let finalizeTimer: ReturnType<typeof setTimeout> | null = null;
+
   const bridge: LiveTranslationBridge = {
-    channelKey: params.channelKey,
-    targetLang: params.targetLang,
+    channelKey: params.emitChannelKey,
+    targetLang: concreteTargetLang,
     sourceLang: params.sourceLang,
     forwardToClientId: params.forwardToClientId ?? null,
     session: null,
     pendingAudio: [],
     lastAudioAt: Date.now(),
     closed: false,
+    cleanup: () => {
+      if (finalizeTimer) {
+        clearTimeout(finalizeTimer);
+        finalizeTimer = null;
+      }
+    },
   };
 
-  // Register immediately so audio arriving during handshake is buffered instead of dropped
-  peer.liveSessions.set(params.channelKey, bridge);
+  peer.liveSessions.set(params.storageKey, bridge);
 
   let currentInputBuffer = '';
   let currentOutputBuffer = '';
+  let detectedTurnLang: string | null = null;
+  let suppressedTurn = false;
+  let bufferedOutAudio: Array<{ data: string; latencyMs: number }> = [];
+
+  const getRecipient = () =>
+    bridge.forwardToClientId ? peers.get(bridge.forwardToClientId) : peer;
+
+  const speakerLabel =
+    params.speakerRole === 'receiver'
+      ? 'Receiver (OG Voice)'
+      : `${peer.displayName} (OG Voice)`;
+
+  const emitAudioChunk = (data: string, latencyMs: number) => {
+    const recipient = getRecipient();
+    if (!recipient || suppressedTurn || bridge.closed) return;
+    sendJson(recipient.ws, {
+      type: 'translate:audio_out',
+      channelKey: params.emitChannelKey,
+      speakerRole: params.speakerRole,
+      audio: data,
+      latencyMs,
+      targetLang: bridge.targetLang,
+      speakerName: speakerLabel,
+    });
+  };
+
+  const flushCompletedTurn = () => {
+    if (finalizeTimer) {
+      clearTimeout(finalizeTimer);
+      finalizeTimer = null;
+    }
+    const finalInput = currentInputBuffer.trim();
+    const finalOutput = currentOutputBuffer.trim();
+    const finalDetected = detectedTurnLang;
+    const wasSuppressed = suppressedTurn;
+
+    currentInputBuffer = '';
+    currentOutputBuffer = '';
+    detectedTurnLang = null;
+    suppressedTurn = false;
+    bufferedOutAudio = [];
+
+    if (params.turnState && params.turnState.owner === params.speakerRole) {
+      params.turnState.owner = null;
+      params.turnState.ownerExpiresAt = 0;
+    }
+
+    if (wasSuppressed || (!finalInput && !finalOutput)) return;
+
+    if (finalInput && params.onInputTranscriptFinal) {
+      params.onInputTranscriptFinal(finalInput, finalDetected);
+    }
+
+    const recipient = getRecipient();
+    const finalized = {
+      type: 'translate:turn_complete',
+      channelKey: params.emitChannelKey,
+      speakerRole: params.speakerRole,
+      originalText: finalInput,
+      translatedText: finalOutput,
+      sourceLang: finalDetected || bridge.sourceLang,
+      targetLang: bridge.targetLang,
+      speakerUid: params.speakerRole === 'receiver' ? 'receiver_og' : peer.uid,
+      speakerName: speakerLabel,
+      latencyMs: Math.max(120, Math.min(4500, Date.now() - bridge.lastAudioAt)),
+    };
+    sendJson(peer.ws, finalized);
+    if (recipient && recipient.clientId !== peer.clientId) {
+      sendJson(recipient.ws, finalized);
+    }
+  };
+
+  const scheduleIdleFinalize = (delayMs = 700) => {
+    if (finalizeTimer) clearTimeout(finalizeTimer);
+    finalizeTimer = setTimeout(() => {
+      if (!bridge.closed && (currentInputBuffer.trim() || currentOutputBuffer.trim())) {
+        flushCompletedTurn();
+      }
+    }, delayMs);
+  };
 
   try {
     const session = await liveAi.live.connect({
-      model: modelName,
+      model: 'gemini-4-live-translate',
       config,
       callbacks: {
         onopen: () => {
-          sendJson(peer.ws, {
-            type: 'translate:ready',
-            channelKey: params.channelKey,
-            targetLang: params.targetLang,
-            voiceMode: params.voiceMode,
-          });
+          if (params.notifyReady !== false) {
+            sendJson(peer.ws, {
+              type: 'translate:ready',
+              channelKey: params.emitChannelKey,
+              targetLang: concreteTargetLang,
+              voiceMode: params.voiceMode,
+              ogVoiceMirroring: params.voiceMode === 'mirror',
+            });
+          }
         },
         onmessage: (message: LiveServerMessage) => {
           if (bridge.closed) return;
-          const content = message.serverContent;
+          const content = message.serverContent as
+            | (NonNullable<LiveServerMessage['serverContent']> & {
+                generationComplete?: boolean;
+                inputTranscription?: { text?: string; languageCode?: string };
+                outputTranscription?: { text?: string; languageCode?: string };
+              })
+            | undefined;
+          if (!content) return;
+
           const now = Date.now();
           const latencyMs = Math.max(120, Math.min(4500, now - bridge.lastAudioAt));
+          const recipient = getRecipient();
+          const turnState = params.turnState;
 
-          const recipient = bridge.forwardToClientId
-            ? peers.get(bridge.forwardToClientId)
-            : peer;
-
-          if (content?.inputTranscription?.text) {
-            currentInputBuffer += content.inputTranscription.text;
-            const payload = {
-              type: 'translate:subtitle',
-              channelKey: params.channelKey,
-              kind: 'input',
-              text: currentInputBuffer,
-              delta: content.inputTranscription.text,
-              sourceLang: bridge.sourceLang,
-              targetLang: bridge.targetLang,
-              speakerUid: peer.uid,
-              speakerName: peer.displayName,
-              latencyMs,
-            };
-            sendJson(peer.ws, payload);
-            if (recipient && recipient.clientId !== peer.clientId) {
-              sendJson(recipient.ws, payload);
-            }
+          // Clear expired companion lock cleanly
+          if (turnState && turnState.owner && now > turnState.ownerExpiresAt) {
+            turnState.owner = null;
           }
 
-          if (content?.outputTranscription?.text) {
-            currentOutputBuffer += content.outputTranscription.text;
-            const payload = {
-              type: 'translate:subtitle',
-              channelKey: params.channelKey,
-              kind: 'output',
-              text: currentOutputBuffer,
-              delta: content.outputTranscription.text,
-              sourceLang: bridge.sourceLang,
-              targetLang: bridge.targetLang,
-              speakerUid: peer.uid,
-              speakerName: peer.displayName,
-              latencyMs,
-            };
-            sendJson(peer.ws, payload);
-            if (recipient && recipient.clientId !== peer.clientId) {
-              sendJson(recipient.ws, payload);
+          if (content.inputTranscription) {
+            const rawLang = normalizeIsoLangCode(content.inputTranscription.languageCode);
+            const deltaText = content.inputTranscription.text || '';
+            if (deltaText) {
+              currentInputBuffer += deltaText;
             }
-          }
+            // Prefer unambiguous script block on the fresh delta over stale session languageCode tags
+            const scriptLang = quickScriptLangDetect(deltaText);
+            const langGuess = scriptLang || rawLang || quickScriptLangDetect(currentInputBuffer);
+            if (langGuess) {
+              detectedTurnLang = langGuess;
+            }
 
-          for (const part of content?.modelTurn?.parts ?? []) {
-            if (part.inlineData?.data && recipient) {
-              sendJson(recipient.ws, {
-                type: 'translate:audio_out',
-                channelKey: params.channelKey,
-                audio: part.inlineData.data,
-                latencyMs,
+            // Companion Mode Mutual-Exclusion Arbitrator:
+            // :to_user emits ONLY non-userLang (partner) speech; :to_receiver emits ONLY userLang speech.
+            if (turnState) {
+              if (params.speakerRole === 'receiver') {
+                if (detectedTurnLang === turnState.userLang) {
+                  suppressedTurn = true;
+                  bufferedOutAudio = [];
+                } else if (detectedTurnLang) {
+                  if (suppressedTurn) {
+                    currentInputBuffer = deltaText;
+                    currentOutputBuffer = '';
+                  }
+                  suppressedTurn = false;
+                  turnState.owner = 'receiver';
+                  turnState.ownerExpiresAt = now + 700;
+                  if (detectedTurnLang !== turnState.activePartnerLang) {
+                    params.onPartnerLangDetected?.(detectedTurnLang);
+                  }
+                  if (bufferedOutAudio.length > 0) {
+                    const queued = bufferedOutAudio;
+                    bufferedOutAudio = [];
+                    queued.forEach((c) => emitAudioChunk(c.data, c.latencyMs));
+                  }
+                }
+              } else {
+                // :to_receiver stream: ONLY emit when the speaker is speaking userLang
+                if (detectedTurnLang === turnState.userLang) {
+                  if (suppressedTurn) {
+                    currentInputBuffer = deltaText;
+                    currentOutputBuffer = '';
+                  }
+                  suppressedTurn = false;
+                  turnState.owner = 'user';
+                  turnState.ownerExpiresAt = now + 700;
+                  if (bufferedOutAudio.length > 0) {
+                    const queued = bufferedOutAudio;
+                    bufferedOutAudio = [];
+                    queued.forEach((c) => emitAudioChunk(c.data, c.latencyMs));
+                  }
+                } else if (detectedTurnLang && detectedTurnLang !== turnState.userLang) {
+                  suppressedTurn = true;
+                  bufferedOutAudio = [];
+                } else if (turnState.owner === 'receiver') {
+                  // Unclassified audio while partner is actively speaking on :to_user
+                  bufferedOutAudio = [];
+                }
+              }
+            }
+
+            if (deltaText && !suppressedTurn) {
+              scheduleIdleFinalize(currentOutputBuffer.trim() ? 1100 : 2200);
+              const payload = {
+                type: 'translate:subtitle',
+                channelKey: params.emitChannelKey,
+                kind: 'input',
+                speakerRole: params.speakerRole,
+                text: currentInputBuffer,
+                delta: deltaText,
+                sourceLang: detectedTurnLang || bridge.sourceLang,
                 targetLang: bridge.targetLang,
-                speakerName: peer.displayName,
+                speakerUid: params.speakerRole === 'receiver' ? 'receiver_og' : peer.uid,
+                speakerName: speakerLabel,
+                latencyMs,
+              };
+              sendJson(peer.ws, payload);
+              if (recipient && recipient.clientId !== peer.clientId) {
+                sendJson(recipient.ws, payload);
+              }
+            }
+          }
+
+          if (content.outputTranscription) {
+            const deltaText = content.outputTranscription.text || '';
+            if (deltaText) {
+              currentOutputBuffer += deltaText;
+            }
+
+            if (
+              turnState &&
+              params.speakerRole === 'user' &&
+              detectedTurnLang &&
+              detectedTurnLang !== turnState.userLang
+            ) {
+              suppressedTurn = true;
+              bufferedOutAudio = [];
+            }
+
+            if (deltaText && !suppressedTurn) {
+              scheduleIdleFinalize(1100);
+              const payload = {
+                type: 'translate:subtitle',
+                channelKey: params.emitChannelKey,
+                kind: 'output',
+                speakerRole: params.speakerRole,
+                text: currentOutputBuffer,
+                delta: deltaText,
+                sourceLang: detectedTurnLang || bridge.sourceLang,
+                targetLang: bridge.targetLang,
+                speakerUid: params.speakerRole === 'receiver' ? 'receiver_og' : peer.uid,
+                speakerName: speakerLabel,
+                latencyMs,
+              };
+              sendJson(peer.ws, payload);
+              if (recipient && recipient.clientId !== peer.clientId) {
+                sendJson(recipient.ws, payload);
+              }
+            }
+          }
+
+          for (const part of content.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data && recipient) {
+              const outRms = computePcm16Base64Rms(part.inlineData.data);
+              // gemini-4-live-translate streams continuous 250ms silent comfort frames (rms < 0.0015) after speech.
+              // Drop dead silence so turn_complete & mic echo-gate unlock immediately when speech ends.
+              if (outRms < 0.0015) {
+                continue;
+              }
+
+              if (turnState) {
+                if (params.speakerRole === 'user') {
+                  if (
+                    (detectedTurnLang && detectedTurnLang !== turnState.userLang) ||
+                    (!detectedTurnLang && turnState.owner === 'receiver')
+                  ) {
+                    suppressedTurn = true;
+                    bufferedOutAudio = [];
+                    continue;
+                  }
+                } else {
+                  if (
+                    detectedTurnLang === turnState.userLang ||
+                    (!detectedTurnLang && turnState.owner === 'user')
+                  ) {
+                    suppressedTurn = true;
+                    bufferedOutAudio = [];
+                    continue;
+                  }
+                  if (!suppressedTurn && detectedTurnLang && detectedTurnLang !== turnState.userLang) {
+                    turnState.owner = 'receiver';
+                    turnState.ownerExpiresAt = now + 500;
+                  }
+                }
+              }
+
+              if (!suppressedTurn) {
+                scheduleIdleFinalize(1100);
+                // Hold initial chunks briefly on :to_receiver until userLang confirms, or on :to_user while unclassified
+                const shouldHoldBuffer =
+                  turnState &&
+                  ((params.speakerRole === 'user' &&
+                    detectedTurnLang !== turnState.userLang &&
+                    bufferedOutAudio.length < 8) ||
+                    (params.speakerRole === 'receiver' && !detectedTurnLang && bufferedOutAudio.length < 4));
+
+                if (shouldHoldBuffer) {
+                  bufferedOutAudio.push({ data: part.inlineData.data, latencyMs });
+                } else {
+                  if (bufferedOutAudio.length > 0) {
+                    const queued = bufferedOutAudio;
+                    bufferedOutAudio = [];
+                    queued.forEach((c) => emitAudioChunk(c.data, c.latencyMs));
+                  }
+                  emitAudioChunk(part.inlineData.data, latencyMs);
+                }
+              }
+            }
+          }
+
+          if (content.interrupted && recipient) {
+            if (finalizeTimer) {
+              clearTimeout(finalizeTimer);
+              finalizeTimer = null;
+            }
+            if (!suppressedTurn) {
+              sendJson(recipient.ws, {
+                type: 'translate:interrupted',
+                channelKey: params.emitChannelKey,
               });
             }
-          }
-
-          if (content?.interrupted && recipient) {
-            sendJson(recipient.ws, {
-              type: 'translate:interrupted',
-              channelKey: params.channelKey,
-            });
             currentInputBuffer = '';
             currentOutputBuffer = '';
+            detectedTurnLang = null;
+            suppressedTurn = false;
+            bufferedOutAudio = [];
           }
 
-          if (content?.turnComplete) {
-            const finalized = {
-              type: 'translate:turn_complete',
-              channelKey: params.channelKey,
-              originalText: currentInputBuffer.trim(),
-              translatedText: currentOutputBuffer.trim(),
-              sourceLang: bridge.sourceLang,
-              targetLang: bridge.targetLang,
-              speakerUid: peer.uid,
-              speakerName: peer.displayName,
-              latencyMs,
-            };
-            sendJson(peer.ws, finalized);
-            if (recipient && recipient.clientId !== peer.clientId) {
-              sendJson(recipient.ws, finalized);
-            }
-            currentInputBuffer = '';
-            currentOutputBuffer = '';
+          // Finalize when turnComplete / generationComplete fires, OR shortly after outputTranscription closes
+          // once trailing modelTurn PCM audio chunks settle.
+          if (content.turnComplete || content.generationComplete) {
+            flushCompletedTurn();
+          } else if (
+            content.outputTranscription &&
+            !content.outputTranscription.text &&
+            currentOutputBuffer.trim().length > 0
+          ) {
+            scheduleIdleFinalize(900);
           }
         },
         onerror: (err) => {
           console.error('Gemini Live Translate error:', err);
+          bridge.closed = true;
+          bridge.session = null;
+          bridge.cleanup?.();
+          if (peer.liveSessions.get(params.storageKey) === bridge) {
+            peer.liveSessions.delete(params.storageKey);
+          }
           sendJson(peer.ws, {
             type: 'translate:error',
-            channelKey: params.channelKey,
-            error: 'Live translation stream encountered an error.',
+            channelKey: params.emitChannelKey,
+            error: 'Live translation stream reconnecting...',
           });
         },
         onclose: () => {
-          if (!bridge.closed) {
+          const wasOpen = !bridge.closed;
+          bridge.closed = true;
+          bridge.session = null;
+          bridge.cleanup?.();
+          if (peer.liveSessions.get(params.storageKey) === bridge) {
+            peer.liveSessions.delete(params.storageKey);
+          }
+          if (wasOpen && params.notifyReady !== false) {
             sendJson(peer.ws, {
               type: 'translate:closed',
-              channelKey: params.channelKey,
+              channelKey: params.emitChannelKey,
             });
           }
         },
@@ -758,14 +1136,145 @@ async function startLiveSessionForPeer(
       }
     }
   } catch (err) {
-    peer.liveSessions.delete(params.channelKey);
+    bridge.closed = true;
+    bridge.cleanup?.();
+    peer.liveSessions.delete(params.storageKey);
     console.error('Failed to connect Gemini Live Translate:', err);
     sendJson(peer.ws, {
       type: 'translate:error',
-      channelKey: params.channelKey,
+      channelKey: params.emitChannelKey,
       error: err instanceof Error ? err.message : 'Unable to start live translation session.',
     });
   }
+}
+
+async function startLiveSessionForPeer(
+  peer: ConnectedPeer,
+  params: {
+    channelKey: string;
+    sourceLang: string;
+    targetLang: string;
+    mode?: 'translate' | 'companion';
+    voiceMode: 'mirror' | 'preset_fallback';
+    presetVoiceName?: string;
+    forwardToClientId?: string | null;
+  },
+) {
+  closePeerChannelBridges(peer, params.channelKey);
+
+  if (!process.env.GEMINI_API_KEY) {
+    sendJson(peer.ws, {
+      type: 'translate:error',
+      channelKey: params.channelKey,
+      error: 'GEMINI_API_KEY is missing on the server.',
+    });
+    return;
+  }
+
+  if (params.mode !== 'companion') {
+    await connectSingleTranslateBridge(peer, {
+      storageKey: params.channelKey,
+      emitChannelKey: params.channelKey,
+      sourceLang: params.sourceLang,
+      targetLang: params.targetLang,
+      speakerRole: 'user',
+      voiceMode: params.voiceMode,
+      presetVoiceName: params.presetVoiceName,
+      forwardToClientId: params.forwardToClientId,
+      notifyReady: true,
+    });
+    return;
+  }
+
+  // Dual OG Voice Mirroring Companion Mode with Turn Arbitrator:
+  // Stream 1 (:to_user): translates Receiver speech -> userLang in Receiver's OG Voice
+  // Stream 2 (:to_receiver): translates userLang speech -> Partner's detected language in User's OG Voice
+  const userLang = normalizeIsoLangCode(params.sourceLang) || 'ta';
+  const initialPartnerLang =
+    !params.targetLang || params.targetLang === 'auto'
+      ? userLang === 'en'
+        ? 'ta'
+        : 'en'
+      : normalizeIsoLangCode(params.targetLang) || 'en';
+
+  const turnState: CompanionTurnState = {
+    userLang,
+    activePartnerLang: initialPartnerLang,
+    owner: null,
+    ownerExpiresAt: 0,
+    switchingPartnerLang: false,
+  };
+
+  const startToReceiverStream = (partnerCode: string) =>
+    connectSingleTranslateBridge(peer, {
+      storageKey: `${params.channelKey}:to_receiver`,
+      emitChannelKey: params.channelKey,
+      sourceLang: userLang,
+      targetLang: partnerCode,
+      speakerRole: 'user',
+      voiceMode: params.voiceMode,
+      presetVoiceName: params.presetVoiceName,
+      forwardToClientId: null,
+      notifyReady: false,
+      turnState,
+    });
+
+  const switchPartnerLanguage = async (detected: string) => {
+    if (
+      turnState.switchingPartnerLang ||
+      !detected ||
+      detected === turnState.userLang ||
+      detected === turnState.activePartnerLang
+    ) {
+      return;
+    }
+    turnState.switchingPartnerLang = true;
+    turnState.activePartnerLang = detected;
+    const old = peer.liveSessions.get(`${params.channelKey}:to_receiver`);
+    if (old) {
+      old.closed = true;
+      old.cleanup?.();
+      try {
+        old.session?.close();
+      } catch {
+        // ignore
+      }
+      old.session = null;
+      peer.liveSessions.delete(`${params.channelKey}:to_receiver`);
+    }
+    sendJson(peer.ws, {
+      type: 'translate:partner_lang_detected',
+      channelKey: params.channelKey,
+      languageCode: detected,
+    });
+    await startToReceiverStream(detected);
+    turnState.switchingPartnerLang = false;
+  };
+
+  await Promise.all([
+    connectSingleTranslateBridge(peer, {
+      storageKey: `${params.channelKey}:to_user`,
+      emitChannelKey: params.channelKey,
+      sourceLang: turnState.activePartnerLang,
+      targetLang: userLang,
+      speakerRole: 'receiver',
+      voiceMode: params.voiceMode,
+      presetVoiceName: params.presetVoiceName,
+      forwardToClientId: null,
+      notifyReady: true,
+      turnState,
+      onPartnerLangDetected: (langCode) => {
+        void switchPartnerLanguage(langCode);
+      },
+      onInputTranscriptFinal: async (receiverTranscript, alreadyDetected) => {
+        const detected = alreadyDetected || (await detectLanguageCodeFromText(receiverTranscript));
+        if (detected) {
+          void switchPartnerLanguage(detected);
+        }
+      },
+    }),
+    startToReceiverStream(turnState.activePartnerLang),
+  ]);
 }
 
 const wss = new WebSocketServer({ noServer: true });
@@ -938,19 +1447,21 @@ wss.on('connection', (ws) => {
     if (type === 'translate:audio') {
       const channelKey = String(msg.channelKey || 'default');
       const audio = typeof msg.audio === 'string' ? msg.audio : '';
-      const bridge = currentPeer.liveSessions.get(channelKey);
-      if (bridge && !bridge.closed && audio) {
-        bridge.lastAudioAt = Date.now();
-        if (bridge.session) {
-          try {
-            bridge.session.sendRealtimeInput({
-              audio: { data: audio, mimeType: 'audio/pcm;rate=16000' },
-            });
-          } catch (err) {
-            console.error('sendRealtimeInput error:', err);
+      if (!audio) return;
+      for (const [key, bridge] of currentPeer.liveSessions.entries()) {
+        if ((key === channelKey || key.startsWith(`${channelKey}:`)) && !bridge.closed) {
+          bridge.lastAudioAt = Date.now();
+          if (bridge.session) {
+            try {
+              bridge.session.sendRealtimeInput({
+                audio: { data: audio, mimeType: 'audio/pcm;rate=16000' },
+              });
+            } catch (err) {
+              console.error('sendRealtimeInput error:', err);
+            }
+          } else if (bridge.pendingAudio.length < 30) {
+            bridge.pendingAudio.push(audio);
           }
-        } else if (bridge.pendingAudio.length < 30) {
-          bridge.pendingAudio.push(audio);
         }
       }
       return;
@@ -958,17 +1469,7 @@ wss.on('connection', (ws) => {
 
     if (type === 'translate:stop') {
       const channelKey = String(msg.channelKey || 'default');
-      const bridge = currentPeer.liveSessions.get(channelKey);
-      if (bridge) {
-        bridge.closed = true;
-        bridge.pendingAudio = [];
-        try {
-          bridge.session?.close();
-        } catch {
-          // ignore
-        }
-        currentPeer.liveSessions.delete(channelKey);
-      }
+      closePeerChannelBridges(currentPeer, channelKey);
       return;
     }
 
@@ -995,10 +1496,16 @@ wss.on('connection', (ws) => {
         bridge.closed = true;
         bridge.pendingAudio = [];
         try {
+          bridge.cleanup?.();
+        } catch {
+          // ignore
+        }
+        try {
           bridge.session?.close();
         } catch {
           // ignore
         }
+        bridge.session = null;
       }
       currentPeer.liveSessions.clear();
       peers.delete(currentPeer.clientId);
@@ -1032,10 +1539,14 @@ pstnWss.on('connection', (twilioWs) => {
   let callerLabel = 'Mobile Caller';
   let sourceLang = 'ta';
   let targetLang = 'auto';
-  let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  let toUserSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  let toCallerSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  let activeCallerLang = 'en';
   let closed = false;
-  let currentInput = '';
-  let currentOutput = '';
+  let callerInputBuf = '';
+  let callerOutputBuf = '';
+  let userInputBuf = '';
+  let userOutputBuf = '';
   let lastAudioAt = Date.now();
 
   const relayToUserPeers = (payload: unknown) => {
@@ -1043,6 +1554,245 @@ pstnWss.on('connection', (twilioWs) => {
       if (!targetUid || peer.uid === targetUid) {
         sendJson(peer.ws, payload);
       }
+    }
+  };
+
+  const connectCallerToUserMirror = async (userLang: string) => {
+    // Omitting speechConfig lets gemini-4-live-translate mirror the Caller's OG voice into User's language
+    toUserSession = await liveAi.live.connect({
+      model: 'gemini-4-live-translate',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        translationConfig: {
+          targetLanguageCode: userLang,
+          echoTargetLanguage: false,
+        },
+      },
+      callbacks: {
+        onopen: () => {
+          relayToUserPeers({
+            type: 'translate:ready',
+            channelKey: 'call_main',
+            targetLang: activeCallerLang,
+            voiceMode: 'mirror',
+            ogVoiceMirroring: true,
+          });
+        },
+        onmessage: async (message: LiveServerMessage) => {
+          if (closed || !streamSid) return;
+          const content = message.serverContent as
+            | (NonNullable<LiveServerMessage['serverContent']> & {
+                generationComplete?: boolean;
+                inputTranscription?: { text?: string; languageCode?: string };
+                outputTranscription?: { text?: string; languageCode?: string };
+              })
+            | undefined;
+          if (!content) return;
+          const latencyMs = Math.max(120, Math.min(4500, Date.now() - lastAudioAt));
+
+          if (content.inputTranscription?.languageCode) {
+            const det = normalizeIsoLangCode(content.inputTranscription.languageCode);
+            if (det && det !== userLang && det !== activeCallerLang) {
+              activeCallerLang = det;
+              try {
+                toCallerSession?.close();
+              } catch {
+                // ignore
+              }
+              await connectUserToCallerMirror(det);
+              relayToUserPeers({
+                type: 'translate:partner_lang_detected',
+                channelKey: 'call_main',
+                languageCode: det,
+              });
+            }
+          }
+
+          if (content.inputTranscription?.text) {
+            callerInputBuf += content.inputTranscription.text;
+            relayToUserPeers({
+              type: 'translate:subtitle',
+              channelKey: 'call_main',
+              kind: 'input',
+              speakerRole: 'receiver',
+              speakerName: `${callerLabel} (OG Voice)`,
+              text: callerInputBuf,
+              latencyMs,
+            });
+          }
+
+          if (content.outputTranscription?.text) {
+            callerOutputBuf += content.outputTranscription.text;
+            relayToUserPeers({
+              type: 'translate:subtitle',
+              channelKey: 'call_main',
+              kind: 'output',
+              speakerRole: 'receiver',
+              speakerName: `${callerLabel} (OG Voice)`,
+              text: callerOutputBuf,
+              latencyMs,
+            });
+          }
+
+          for (const part of content.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data && computePcm16Base64Rms(part.inlineData.data) >= 0.0015) {
+              relayToUserPeers({
+                type: 'translate:audio_out',
+                channelKey: 'call_main',
+                speakerRole: 'receiver',
+                audio: part.inlineData.data,
+                latencyMs,
+                targetLang: userLang,
+                speakerName: `${callerLabel} (OG Voice)`,
+              });
+            }
+          }
+
+          const callerOutEnded =
+            Boolean(content.outputTranscription) &&
+            !content.outputTranscription?.text &&
+            callerOutputBuf.trim().length > 0;
+
+          if (content.turnComplete || content.generationComplete || callerOutEnded) {
+            const orig = callerInputBuf.trim();
+            const trans = callerOutputBuf.trim();
+            callerInputBuf = '';
+            callerOutputBuf = '';
+
+            if (orig && trans) {
+              const detected = await detectLanguageCodeFromText(orig);
+              if (detected && detected !== userLang && detected !== activeCallerLang) {
+                activeCallerLang = detected;
+                try {
+                  toCallerSession?.close();
+                } catch {
+                  // ignore
+                }
+                await connectUserToCallerMirror(detected);
+                relayToUserPeers({
+                  type: 'translate:partner_lang_detected',
+                  channelKey: 'call_main',
+                  languageCode: detected,
+                });
+              }
+            }
+
+            relayToUserPeers({
+              type: 'translate:turn_complete',
+              channelKey: 'call_main',
+              speakerRole: 'receiver',
+              originalText: orig,
+              translatedText: trans,
+              sourceLang: activeCallerLang,
+              targetLang: userLang,
+              speakerUid: 'carrier_pstn',
+              speakerName: `${callerLabel} (OG Voice)`,
+              latencyMs,
+            });
+          }
+        },
+      },
+    });
+  };
+
+  const connectUserToCallerMirror = async (callerLang: string) => {
+    // Omitting speechConfig lets gemini-4-live-translate mirror the User's OG voice directly to the phone caller
+    toCallerSession = await liveAi.live.connect({
+      model: 'gemini-4-live-translate',
+      config: {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        translationConfig: {
+          targetLanguageCode: callerLang,
+          echoTargetLanguage: false,
+        },
+      },
+      callbacks: {
+        onmessage: (message: LiveServerMessage) => {
+          if (closed || !streamSid) return;
+          const content = message.serverContent as
+            | (NonNullable<LiveServerMessage['serverContent']> & {
+                generationComplete?: boolean;
+                inputTranscription?: { text?: string; languageCode?: string };
+                outputTranscription?: { text?: string; languageCode?: string };
+              })
+            | undefined;
+          if (!content) return;
+          const latencyMs = Math.max(120, Math.min(4500, Date.now() - lastAudioAt));
+
+          if (content.inputTranscription?.text) {
+            userInputBuf += content.inputTranscription.text;
+            relayToUserPeers({
+              type: 'translate:subtitle',
+              channelKey: 'call_main',
+              kind: 'input',
+              speakerRole: 'user',
+              speakerName: 'You (OG Voice)',
+              text: userInputBuf,
+              latencyMs,
+            });
+          }
+
+          if (content.outputTranscription?.text) {
+            userOutputBuf += content.outputTranscription.text;
+            relayToUserPeers({
+              type: 'translate:subtitle',
+              channelKey: 'call_main',
+              kind: 'output',
+              speakerRole: 'user',
+              speakerName: 'You (OG Voice)',
+              text: userOutputBuf,
+              latencyMs,
+            });
+          }
+
+          for (const part of content.modelTurn?.parts ?? []) {
+            if (
+              part.inlineData?.data &&
+              twilioWs.readyState === WebSocket.OPEN &&
+              computePcm16Base64Rms(part.inlineData.data) >= 0.0015
+            ) {
+              const payload = pcm24kToMulaw8kBase64(part.inlineData.data);
+              twilioWs.send(
+                JSON.stringify({
+                  event: 'media',
+                  streamSid,
+                  media: { payload },
+                }),
+              );
+            }
+          }
+
+          const userOutEnded =
+            Boolean(content.outputTranscription) &&
+            !content.outputTranscription?.text &&
+            userOutputBuf.trim().length > 0;
+
+          if (content.turnComplete || content.generationComplete || userOutEnded) {
+            relayToUserPeers({
+              type: 'translate:turn_complete',
+              channelKey: 'call_main',
+              speakerRole: 'user',
+              originalText: userInputBuf.trim(),
+              translatedText: userOutputBuf.trim(),
+              sourceLang,
+              targetLang: callerLang,
+              speakerUid: targetUid || 'user',
+              speakerName: 'You (OG Voice)',
+              latencyMs,
+            });
+            userInputBuf = '';
+            userOutputBuf = '';
+          }
+        },
+      },
+    });
+    const entry = activePstnCalls.get(callSid);
+    if (entry) {
+      entry.session = toCallerSession;
     }
   };
 
@@ -1063,126 +1813,36 @@ pstnWss.on('connection', (twilioWs) => {
       targetUid = customParams.uid || null;
       callSid = customParams.callSid || streamSid || `pstn_${Date.now()}`;
       callerLabel = customParams.callerNumber || 'Mobile Caller';
-      const langA = getLanguageByCode(sourceLang).name;
-      const isAutoPartner = targetLang === 'auto';
-      const langB = isAutoPartner ? 'English' : getLanguageByCode(targetLang).name;
+      activeCallerLang =
+        targetLang === 'auto' ? (sourceLang === 'en' ? 'ta' : 'en') : targetLang;
 
       const pstnEntry: ActivePstnCall = {
         callSid,
         uid: targetUid,
         callerNumber: callerLabel,
         sourceLang,
-        targetLang,
+        targetLang: activeCallerLang,
         session: null,
       };
       activePstnCalls.set(callSid, pstnEntry);
 
       if (process.env.GEMINI_API_KEY) {
         try {
-          session = await liveAi.live.connect({
-            model: 'gemini-4-live',
-            config: {
-              responseModalities: [Modality.AUDIO],
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              systemInstruction:
-                `Simultaneous phone interpreter for a native ${langA} speaker. ` +
-                `${
-                  isAutoPartner
-                    ? `Auto-detect whatever non-${langA} language the other caller speaks (assume ${langB} until they speak). `
-                    : `Start with ${langB} or switch automatically if the other caller speaks another non-${langA} language. `
-                }` +
-                `Translate any non-${langA} speech immediately into ${langA}. Translate any ${langA} speech immediately into the other caller's detected language. Speak only the translation.`,
-            },
-            callbacks: {
-              onopen: () => {
-                relayToUserPeers({
-                  type: 'translate:ready',
-                  channelKey: 'call_main',
-                  targetLang,
-                  voiceMode: 'preset_fallback',
-                });
-              },
-              onmessage: (message: LiveServerMessage) => {
-                if (closed || !streamSid) return;
-                const content = message.serverContent;
-                const latencyMs = Math.max(120, Math.min(4500, Date.now() - lastAudioAt));
-
-                if (content?.inputTranscription?.text) {
-                  currentInput += content.inputTranscription.text;
-                  relayToUserPeers({
-                    type: 'translate:subtitle',
-                    channelKey: 'call_main',
-                    kind: 'input',
-                    text: currentInput,
-                    latencyMs,
-                  });
-                }
-
-                if (content?.outputTranscription?.text) {
-                  currentOutput += content.outputTranscription.text;
-                  relayToUserPeers({
-                    type: 'translate:subtitle',
-                    channelKey: 'call_main',
-                    kind: 'output',
-                    text: currentOutput,
-                    latencyMs,
-                  });
-                }
-
-                for (const part of content?.modelTurn?.parts ?? []) {
-                  if (part.inlineData?.data) {
-                    if (twilioWs.readyState === WebSocket.OPEN) {
-                      const payload = pcm24kToMulaw8kBase64(part.inlineData.data);
-                      twilioWs.send(
-                        JSON.stringify({
-                          event: 'media',
-                          streamSid,
-                          media: { payload },
-                        }),
-                      );
-                    }
-                    relayToUserPeers({
-                      type: 'translate:audio_out',
-                      channelKey: 'call_main',
-                      audio: part.inlineData.data,
-                      latencyMs,
-                      targetLang,
-                      speakerName: callerLabel,
-                    });
-                  }
-                }
-
-                if (content?.turnComplete) {
-                  relayToUserPeers({
-                    type: 'translate:turn_complete',
-                    channelKey: 'call_main',
-                    originalText: currentInput.trim(),
-                    translatedText: currentOutput.trim(),
-                    sourceLang: targetLang,
-                    targetLang: sourceLang,
-                    speakerUid: 'carrier_pstn',
-                    speakerName: callerLabel,
-                    latencyMs,
-                  });
-                  currentInput = '';
-                  currentOutput = '';
-                }
-              },
-            },
-          });
-          pstnEntry.session = session;
+          await Promise.all([
+            connectCallerToUserMirror(sourceLang),
+            connectUserToCallerMirror(activeCallerLang),
+          ]);
         } catch (err) {
           console.error('PSTN Gemini Live connect error:', err);
         }
       }
-    } else if (data.event === 'media' && session) {
+    } else if (data.event === 'media' && toUserSession) {
       lastAudioAt = Date.now();
       const media = (data.media || {}) as Record<string, unknown>;
       const payload = String(media.payload || '');
       if (payload) {
         try {
-          session.sendRealtimeInput({
+          toUserSession.sendRealtimeInput({
             audio: {
               data: mulaw8kToPcm16kBase64(payload),
               mimeType: 'audio/pcm;rate=16000',
@@ -1196,7 +1856,8 @@ pstnWss.on('connection', (twilioWs) => {
       closed = true;
       if (callSid) activePstnCalls.delete(callSid);
       try {
-        session?.close();
+        toUserSession?.close();
+        toCallerSession?.close();
       } catch {
         // ignore
       }
@@ -1207,7 +1868,8 @@ pstnWss.on('connection', (twilioWs) => {
     closed = true;
     if (callSid) activePstnCalls.delete(callSid);
     try {
-      session?.close();
+      toUserSession?.close();
+      toCallerSession?.close();
     } catch {
       // ignore
     }

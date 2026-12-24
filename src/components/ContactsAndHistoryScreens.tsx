@@ -216,14 +216,14 @@ export function ContactsScreen({
               type="button"
               disabled={importing}
               onClick={handleDeviceContactPicker}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap"
+              className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 dark:border-blue-400/20 bg-white dark:bg-[#091834]/80 hover:bg-slate-50 dark:hover:bg-[#0e2247] text-slate-800 dark:text-slate-100 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap"
             >
-              <ContactIcon className="w-4 h-4 text-emerald-600" />
+              <ContactIcon className="w-4 h-4 text-sky-400" />
               <span>{importing ? 'Syncing...' : 'Sync Phone Contacts'}</span>
             </button>
           ) : (
-            <label className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
-              <Upload className="w-4 h-4 text-emerald-600" />
+            <label className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 dark:border-blue-400/20 bg-white dark:bg-[#091834]/80 hover:bg-slate-50 dark:hover:bg-[#0e2247] text-slate-800 dark:text-slate-100 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
+              <Upload className="w-4 h-4 text-sky-400" />
               <span>{importing ? 'Importing...' : 'Import .vcf Contacts'}</span>
               <input
                 type="file"
@@ -236,15 +236,15 @@ export function ContactsScreen({
           <button
             type="button"
             onClick={handleShareInvite}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 dark:border-blue-400/20 bg-white dark:bg-[#091834]/80 hover:bg-slate-50 dark:hover:bg-[#0e2247] text-slate-800 dark:text-slate-100 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap"
           >
-            {copiedLink ? <Check className="w-4 h-4 text-emerald-600" /> : <Share2 className="w-4 h-4" />}
+            {copiedLink ? <Check className="w-4 h-4 text-sky-400" /> : <Share2 className="w-4 h-4 text-sky-400" />}
             <span>{copiedLink ? 'Link Copied!' : 'Send Call Link'}</span>
           </button>
           <button
             type="button"
             onClick={() => setShowAddForm((v) => !v)}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap"
+            className="min-h-[44px] px-5 py-2 rounded-full tb-cobalt-btn text-white text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>Add Contact</span>
@@ -269,20 +269,20 @@ export function ContactsScreen({
       )}
 
       {/* Normal Phone Call Dialer */}
-      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+      <section className="rounded-3xl bg-white dark:bg-[#091834]/75 border border-slate-200 dark:border-blue-400/20 backdrop-blur-md p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
               Dial a Normal Phone Call
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              1. Enter number · 2. Tap Dial & Translate · 3. Turn on Speakerphone on your call
+            <p className="text-xs text-slate-500 dark:text-slate-300 mt-0.5">
+              1. Enter number · 2. Tap Dial &amp; Translate · 3. Turn on Speakerphone on your call
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowDialer((d) => !d)}
-            className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 shrink-0"
+            className="min-h-[40px] px-3.5 py-1.5 rounded-full border border-slate-200 dark:border-blue-400/25 text-xs font-medium text-slate-700 dark:text-slate-200 shrink-0"
           >
             {showDialer ? 'Hide Keypad' : 'Show Keypad'}
           </button>
@@ -420,7 +420,7 @@ export function ContactsScreen({
                       peerAvatar: exactMatchedContact?.avatarUrl,
                     })
                   }
-                  className="flex-1 min-w-[200px] min-h-[48px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+                  className="flex-1 min-w-[200px] min-h-[48px] px-5 py-2.5 rounded-full tb-cobalt-btn text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-95"
                 >
                   <PhoneCall className="w-4 h-4 shrink-0" />
                   <span>
@@ -436,7 +436,7 @@ export function ContactsScreen({
                       peerLanguage: dialLang,
                     })
                   }
-                  className="flex-1 min-w-[200px] min-h-[48px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+                  className="flex-1 min-w-[200px] min-h-[48px] px-5 py-2.5 rounded-full tb-cobalt-btn text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-95"
                 >
                   <Phone className="w-4 h-4 shrink-0" />
                   <span>Start Live Speaker Translator</span>
@@ -448,7 +448,7 @@ export function ContactsScreen({
                   setDialNumber((n) => (n.startsWith('+') ? n : `+${n}`));
                   setDialLangManual(false);
                 }}
-                className="min-h-[48px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="min-h-[48px] min-w-[48px] px-4 py-2.5 rounded-full border border-slate-200 dark:border-blue-400/25 text-sm font-mono text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#0e2247]"
               >
                 +
               </button>
@@ -465,7 +465,7 @@ export function ContactsScreen({
                     setDialNumber((prev) => `${prev}${key}`.slice(0, 24));
                     setDialLangManual(false);
                   }}
-                  className="min-h-[48px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-[0.98] font-mono text-lg font-semibold text-slate-900 dark:text-white transition-all"
+                  className="min-h-[48px] rounded-2xl bg-slate-100 dark:bg-[#0c2146]/90 hover:bg-slate-200 dark:hover:bg-[#132d5e] border border-transparent dark:border-blue-400/15 active:scale-[0.98] font-mono text-lg font-semibold text-slate-900 dark:text-white transition-all"
                 >
                   {key}
                 </button>
@@ -588,11 +588,11 @@ export function ContactsScreen({
             Online Friends (Ready for Internet Call)
           </h2>
           {remotePeers.length === 0 ? (
-            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#091834]/75 border border-slate-200 dark:border-blue-400/20 text-xs text-slate-500 dark:text-slate-300 leading-relaxed">
               No friends are online right now. Tap “Send Call Link” above to invite someone on their phone.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="divide-y divide-slate-100 dark:divide-blue-400/15 rounded-3xl bg-white dark:bg-[#091834]/75 border border-slate-200 dark:border-blue-400/20 overflow-hidden">
               {remotePeers.map((peer) => (
                 <div key={peer.clientId} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
@@ -641,11 +641,11 @@ export function ContactsScreen({
             Saved Contacts
           </h2>
           {filteredContacts.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">
+            <div className="p-8 rounded-3xl bg-white dark:bg-[#091834]/75 border border-slate-200 dark:border-blue-400/20 text-center text-sm text-slate-500 dark:text-slate-300">
               No contacts match your filter.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="divide-y divide-slate-100 dark:divide-blue-400/15 rounded-3xl bg-white dark:bg-[#091834]/75 border border-slate-200 dark:border-blue-400/20 overflow-hidden">
               {filteredContacts.map((contact) => {
                 const nat = getLanguageByCode(contact.nativeLanguage);
                 const contactTel = contact.phoneNumber?.replace(/[^+\d*#]/g, '');
@@ -778,10 +778,10 @@ export function HistoryScreen({ uid, calls }: HistoryScreenProps) {
       </div>
 
       {filtered.length === 0 ? (
-        <div className="p-8 sm:p-10 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-2">
+        <div className="p-8 sm:p-10 rounded-3xl bg-white dark:bg-[#091834]/75 border border-slate-200 dark:border-blue-400/20 text-center space-y-2">
           <p className="text-sm font-medium text-slate-900 dark:text-white">No saved call transcripts yet</p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Start a Tamil ↔ English live bridge, phone companion, or WebRTC call to record your first translated conversation log.
+          <p className="text-xs text-slate-500 dark:text-slate-300">
+            Start a live translator, phone companion, or internet call to record your first translated conversation log.
           </p>
         </div>
       ) : (
@@ -794,7 +794,7 @@ export function HistoryScreen({ uid, calls }: HistoryScreenProps) {
             return (
               <div
                 key={call.id}
-                className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
+                className="rounded-3xl bg-white dark:bg-[#091834]/75 border border-slate-200 dark:border-blue-400/20 overflow-hidden"
               >
                 <button
                   type="button"

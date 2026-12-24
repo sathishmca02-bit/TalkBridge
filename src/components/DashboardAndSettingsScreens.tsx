@@ -3,22 +3,30 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Bell,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  Mic,
   Moon,
-  Phone,
   PhoneCall,
+  Send,
   Share2,
   ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
-  Video,
+  Volume2,
 } from 'lucide-react';
+import { AcousticOrb } from './AcousticOrb.tsx';
 import { Avatar } from './Avatar.tsx';
-import { getLanguageByCode } from '../shared/languages.ts';
+import { authFetch } from '../lib/firebase.ts';
+import {
+  SUPPORTED_LANGUAGES,
+  getLanguageByCode,
+  getLanguageFlag,
+} from '../shared/languages.ts';
 import type {
   AppScreen,
   CallRecord,
@@ -37,8 +45,14 @@ interface DashboardScreenProps {
   calls: CallRecord[];
   myClientId: string | null;
   onSwapLanguages: () => Promise<void>;
+  onChangeLanguages?: (nativeLang: string, targetLang: string) => Promise<void>;
   onStartQuickBridge: (callType: 'voice' | 'video') => void;
   onStartQuickCompanion: () => void;
+  onStartCompanionCall?: (params: {
+    phoneNumber?: string;
+    peerName: string;
+    peerLanguage: string;
+  }) => void;
   onShareRoomLink: () => Promise<string>;
   onStartWebRtcCall: (peer: OnlinePeer, callType: 'voice' | 'video') => void;
   onStartContactBridge: (contact: Contact, callType: 'voice' | 'video') => void;
@@ -53,8 +67,10 @@ export function DashboardScreen({
   calls,
   myClientId,
   onSwapLanguages,
+  onChangeLanguages,
   onStartQuickBridge,
   onStartQuickCompanion,
+  onStartCompanionCall,
   onShareRoomLink,
   onStartWebRtcCall,
   onStartContactBridge,
@@ -62,6 +78,16 @@ export function DashboardScreen({
 }: DashboardScreenProps) {
   const [sharedLink, setSharedLink] = useState<string | null>(null);
   const [swapping, setSwapping] = useState(false);
+  const [composerText, setComposerText] = useState('');
+  const [translatingText, setTranslatingText] = useState(false);
+  const [quickResult, setQuickResult] = useState<{
+    original: string;
+    translated: string;
+    targetLang: string;
+  } | null>(null);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [copiedQuick, setCopiedQuick] = useState(false);
+
   const nativeLang = getLanguageByCode(userProfile.nativeLanguage);
   const targetLang = getLanguageByCode(userProfile.targetLanguage);
   const activeVoice = voiceProfiles.find((vp) => vp.status === 'active');
@@ -83,261 +109,408 @@ export function DashboardScreen({
     }
   }
 
+  async function handleQuickSend(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = composerText.trim();
+    if (!raw || translatingText) return;
+
+    // If user entered a phone number, launch phone companion translator directly
+    const isPhone = /^[+\d\s\-()*#]{5,}$/.test(raw) && /\d{4,}/.test(raw);
+    if (isPhone && onStartCompanionCall) {
+      const sanitized = raw.replace(/[^+\d*#]/g, '');
+      onStartCompanionCall({
+        phoneNumber: sanitized,
+        peerName: sanitized,
+        peerLanguage: userProfile.targetLanguage,
+      });
+      setComposerText('');
+      return;
+    }
+
+    setTranslatingText(true);
+    setQuickError(null);
+    try {
+      const effectiveTarget =
+        userProfile.targetLanguage === 'auto'
+          ? userProfile.nativeLanguage === 'en'
+            ? 'ta'
+            : 'en'
+          : userProfile.targetLanguage;
+      const res = await authFetch('/api/translate-text', {
+        method: 'POST',
+        body: JSON.stringify({
+          text: raw,
+          sourceLang: userProfile.nativeLanguage,
+          targetLang: effectiveTarget,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Unable to translate message.');
+      setQuickResult({
+        original: raw,
+        translated: json.translatedText || raw,
+        targetLang: effectiveTarget,
+      });
+      setComposerText('');
+    } catch (err) {
+      setQuickError(err instanceof Error ? err.message : 'Unable to translate right now.');
+    } finally {
+      setTranslatingText(false);
+    }
+  }
+
+  function speakQuickTranslation(text: string, langCode: string) {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = getLanguageByCode(langCode).bcp47;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore speech synthesis restriction
+    }
+  }
+
   return (
-    <div className="space-y-5 sm:space-y-6">
-      {/* Primary Hero: Clear Everyday Choices */}
-      <section className="rounded-2xl bg-slate-900 dark:bg-slate-900 border border-slate-800 text-white p-5 sm:p-8 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <p className="text-xs text-slate-400">Active Translation Pair</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm sm:text-base font-semibold text-blue-300">
-                You speak {nativeLang.name} ({nativeLang.nativeName})
-              </span>
-              <span className="text-slate-500">↔</span>
-              <span className="text-sm sm:text-base font-semibold text-emerald-300">
-                They hear {targetLang.name} ({targetLang.nativeName})
-              </span>
-            </div>
+    <div className="space-y-6">
+      <div className="grid lg:grid-cols-12 gap-6 items-start">
+        {/* Primary Stage matching Screen 2 ("Call Translator") */}
+        <section className="lg:col-span-7 flex flex-col items-center text-center space-y-6 pt-1 sm:pt-3">
+          <div className="space-y-1.5">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+              Say something. I&apos;ll translate it instantly.
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-sky-600 dark:text-sky-400 [text-wrap:balance]">
+              Speak Now, I&apos;m Listening...
+            </h1>
           </div>
 
-          <button
-            type="button"
-            disabled={swapping}
-            onClick={handleSwap}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 self-start sm:self-center whitespace-nowrap"
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>{swapping ? 'Swapping...' : 'Swap Languages'}</span>
-          </button>
-        </div>
+          {/* Center Glowing Cobalt Acoustic Orb (tap to launch live translator) */}
+          <div className="py-1">
+            <AcousticOrb
+              size="lg"
+              active
+              onClick={onStartQuickCompanion}
+              ariaLabel="Start Call Translator"
+            />
+          </div>
 
-        <div className="space-y-2 max-w-2xl">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight [text-wrap:balance]">
-            Who would you like to talk to?
-          </h1>
-          <p className="text-sm text-slate-300 leading-relaxed">
-            Pick how you want to connect below. Both people speak naturally and hear instant voice translation with live subtitles.
-          </p>
-        </div>
-
-        <div className="grid sm:grid-cols-3 gap-3">
-          <button
-            type="button"
-            onClick={() => onNavigate('contacts')}
-            className="text-left p-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex flex-col justify-between gap-2 min-h-[104px]"
-          >
-            <div className="flex items-center justify-between">
-              <PhoneCall className="w-5 h-5" />
-              <ArrowRight className="w-4 h-4 opacity-80" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold">Call a Phone Number</p>
-              <p className="text-xs text-emerald-100 mt-0.5">
-                Dial any normal phone & put it on speaker
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleShare}
-            className="text-left p-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors flex flex-col justify-between gap-2 min-h-[104px]"
-          >
-            <div className="flex items-center justify-between">
-              {sharedLink ? <Check className="w-5 h-5" /> : <Share2 className="w-5 h-5" />}
-              <ArrowRight className="w-4 h-4 opacity-80" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold">
-                {sharedLink ? 'Call Link Copied!' : 'Free Internet Call'}
-              </p>
-              <p className="text-xs text-blue-100 mt-0.5">
-                Send a WhatsApp or SMS link to connect phones
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={onStartQuickCompanion}
-            className="text-left p-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white transition-colors flex flex-col justify-between gap-2 min-h-[104px]"
-          >
-            <div className="flex items-center justify-between">
-              <Phone className="w-5 h-5 text-blue-400" />
-              <ArrowRight className="w-4 h-4 opacity-80" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold">Start Live Translator Now</p>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Already on a speaker call or talking in person
-              </p>
-            </div>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800 text-xs text-slate-400">
-          <span>
-            Want video or manual turn-by-turn translation?
-          </span>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => onStartQuickBridge('voice')}
-              className="text-blue-400 hover:text-blue-300 font-medium whitespace-nowrap"
-            >
-              Take-Turns Voice
-            </button>
-            <span aria-hidden="true">·</span>
+          {/* Twin Glass Quick Actions matching "Camera" & "AI Voice" */}
+          <div className="w-full max-w-md grid grid-cols-2 gap-3">
             <button
               type="button"
               onClick={() => onStartQuickBridge('video')}
-              className="text-blue-400 hover:text-blue-300 font-medium inline-flex items-center gap-1 whitespace-nowrap"
+              className="min-h-[48px] px-4 py-2.5 rounded-full tb-glass-card hover:border-sky-400/50 text-slate-900 dark:text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Video className="w-3.5 h-3.5" />
-              <span>Video Mode</span>
+              <span className="w-7 h-7 rounded-full tb-cobalt-btn text-white flex items-center justify-center shrink-0">
+                <Camera className="w-3.5 h-3.5" />
+              </span>
+              <span>Camera</span>
             </button>
-          </div>
-        </div>
-      </section>
 
-      {sharedLink && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800 dark:text-emerald-200">
-          <span className="truncate flex-1 font-mono">{sharedLink}</span>
-          <span className="inline-flex items-center gap-1 font-medium shrink-0">
-            <Copy className="w-3.5 h-3.5" />
-            Send this link to the other person — your call starts when they open it
-          </span>
-        </div>
-      )}
-
-      {/* Simple Summary Cards */}
-      <section className="grid sm:grid-cols-3 gap-3 sm:gap-4">
-        <button
-          type="button"
-          onClick={() => onNavigate('languages')}
-          className="text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
-        >
-          <p className="text-xs text-slate-500 dark:text-slate-400">Your Languages</p>
-          <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white mt-1">
-            {nativeLang.name} ↔ {targetLang.name}
-          </p>
-          <p className="text-xs text-blue-600 dark:text-blue-400 mt-2">Change languages →</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate(activeVoice ? 'voice-profiles' : 'voice-enrollment')}
-          className="text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
-        >
-          <p className="text-xs text-slate-500 dark:text-slate-400">How You Sound</p>
-          <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white mt-1">
-            {userProfile.voiceMode === 'mirror' ? 'Matches Your Voice' : `Studio Voice (${userProfile.matchedPresetVoice})`}
-          </p>
-          <p className="text-xs text-blue-600 dark:text-blue-400 mt-2">
-            {activeVoice ? 'Your voice sample is ready →' : 'Record 5s voice sample →'}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('history')}
-          className="text-left p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
-        >
-          <p className="text-xs text-slate-500 dark:text-slate-400">Past Calls</p>
-          <p className="text-base sm:text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-            {calls.length} {calls.length === 1 ? 'Call' : 'Calls'} Saved
-          </p>
-          <p className="text-xs text-blue-600 dark:text-blue-400 mt-2">Read subtitles →</p>
-        </button>
-      </section>
-
-      {/* Two-Column: Online Friends & Saved Contacts */}
-      <section className="grid lg:grid-cols-2 gap-5 sm:gap-6">
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Online Friends ({remotePeers.length})
-            </h2>
             <button
               type="button"
-              onClick={() => onNavigate('contacts')}
-              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+              onClick={() => onNavigate('voice-profiles')}
+              className="min-h-[48px] px-4 py-2.5 rounded-full tb-glass-card hover:border-sky-400/50 text-slate-900 dark:text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Open Phone Dialer
+              <span className="w-7 h-7 rounded-full tb-cobalt-btn text-white flex items-center justify-center shrink-0">
+                <Mic className="w-3.5 h-3.5" />
+              </span>
+              <span>AI Voice</span>
             </button>
           </div>
-          {remotePeers.length === 0 ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed py-3">
-              No friends are currently online in the app. Tap “Free Internet Call” above to send them a link, or tap “Call a Phone Number” to dial their normal mobile number.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {remotePeers.map((peer) => (
-                <div key={peer.clientId} className="py-3 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Avatar src={peer.avatarUrl} name={peer.displayName} />
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
-                        {peer.displayName}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                        Speaks {getLanguageByCode(peer.nativeLanguage).name}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={peer.inCall}
-                    onClick={() => onStartWebRtcCall(peer, 'voice')}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium whitespace-nowrap shrink-0"
-                  >
-                    {peer.inCall ? 'On a Call' : 'Call Now'}
-                  </button>
-                </div>
-              ))}
+
+          {/* Frosted Bottom Card: Language Pair + Instant Phrase/Dial Composer */}
+          <div className="w-full max-w-md tb-glass-card rounded-3xl p-4 sm:p-5 text-left space-y-4">
+            {/* Language Switcher Row: [From v] (Swap) [To v] */}
+            <div className="flex items-center gap-2 bg-slate-100/90 dark:bg-[#06132b]/85 border border-slate-200 dark:border-blue-400/20 rounded-full p-1.5">
+              <div className="relative flex-1 min-w-0">
+                <select
+                  aria-label="Your spoken language"
+                  value={userProfile.nativeLanguage}
+                  onChange={(e) => {
+                    if (onChangeLanguages) {
+                      void onChangeLanguages(e.target.value, userProfile.targetLanguage);
+                    } else {
+                      onNavigate('languages');
+                    }
+                  }}
+                  className="w-full min-h-[38px] pl-3 pr-7 rounded-full bg-transparent text-xs sm:text-sm font-medium text-slate-900 dark:text-white appearance-none cursor-pointer truncate focus:outline-none"
+                >
+                  {SUPPORTED_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code} className="bg-white dark:bg-[#071633] text-slate-900 dark:text-white">
+                      {getLanguageFlag(l.code)} {l.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-300 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+              </div>
+
+              <button
+                type="button"
+                disabled={swapping}
+                onClick={handleSwap}
+                aria-label="Swap languages"
+                className="w-9 h-9 rounded-full tb-cobalt-btn text-white flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+              </button>
+
+              <div className="relative flex-1 min-w-0">
+                <select
+                  aria-label="Partner language"
+                  value={userProfile.targetLanguage}
+                  onChange={(e) => {
+                    if (onChangeLanguages) {
+                      void onChangeLanguages(userProfile.nativeLanguage, e.target.value);
+                    } else {
+                      onNavigate('languages');
+                    }
+                  }}
+                  className="w-full min-h-[38px] pl-3 pr-7 rounded-full bg-transparent text-xs sm:text-sm font-medium text-slate-900 dark:text-white appearance-none cursor-pointer truncate focus:outline-none"
+                >
+                  <option value="auto" className="bg-white dark:bg-[#071633] text-slate-900 dark:text-white">
+                    🌐 Auto-Detect
+                  </option>
+                  {SUPPORTED_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code} className="bg-white dark:bg-[#071633] text-slate-900 dark:text-white">
+                      {getLanguageFlag(l.code)} {l.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-300 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+              </div>
             </div>
-          )}
-        </div>
 
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Favorite Contacts
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('contacts')}
-              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
-            >
-              See All
-            </button>
+            {/* Output / Quick Preview Area */}
+            <div className="min-h-[68px] px-1 flex flex-col justify-center space-y-1.5">
+              {quickResult ? (
+                <div className="space-y-1.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{quickResult.original}</p>
+                  <p className="text-sm font-medium text-slate-900 dark:text-white leading-snug">
+                    {quickResult.translated}
+                  </p>
+                  <div className="flex items-center gap-3 pt-1 text-slate-500 dark:text-slate-300">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(quickResult.translated);
+                        setCopiedQuick(true);
+                        window.setTimeout(() => setCopiedQuick(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] hover:text-sky-400 cursor-pointer"
+                    >
+                      {copiedQuick ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedQuick ? 'Copied' : 'Copy'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => speakQuickTranslation(quickResult.translated, quickResult.targetLang)}
+                      className="inline-flex items-center gap-1 text-[11px] hover:text-sky-400 cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Speak</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Tap the glowing phone orb to translate a live call in your OG voice, or type a phrase or phone number below.
+                </p>
+              )}
+              {quickError && <p className="text-xs text-red-500 dark:text-red-300">{quickError}</p>}
+            </div>
+
+            {/* Type message / phone number composer matching bottom input bar */}
+            <form onSubmit={handleQuickSend} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={composerText}
+                onChange={(e) => setComposerText(e.target.value)}
+                placeholder="Type message or phone number..."
+                className="flex-1 min-w-0 min-h-[44px] px-4 rounded-full bg-slate-100/90 dark:bg-[#051024]/90 border border-slate-200 dark:border-blue-400/20 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
+              />
+              <button
+                type="submit"
+                disabled={translatingText || !composerText.trim()}
+                aria-label="Translate or call"
+                className="w-11 h-11 rounded-full tb-cobalt-btn disabled:opacity-50 text-white flex items-center justify-center shrink-0 transition-transform active:scale-95 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
           </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {favoriteContacts.map((c) => (
-              <div key={c.id} className="py-3 flex items-center justify-between gap-3">
+        </section>
+
+        {/* Right / Secondary Column: Phone Call Tools, Voice Mode & Quick Contacts */}
+        <div className="lg:col-span-5 space-y-4">
+          {/* Quick Call Shortcuts */}
+          <div className="tb-glass-card rounded-3xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Phone & Internet Calls
+              </h2>
+              <button
+                type="button"
+                onClick={onStartQuickCompanion}
+                className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Open Live Voice & Chat →
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('contacts')}
+                className="w-full text-left p-3.5 rounded-2xl bg-slate-50 dark:bg-[#06142e]/85 hover:bg-slate-100 dark:hover:bg-[#0b1f44] border border-slate-200 dark:border-blue-400/20 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+              >
                 <div className="flex items-center gap-3 min-w-0">
-                  <Avatar src={c.avatarUrl} name={c.name} />
+                  <span className="w-9 h-9 rounded-full bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <PhoneCall className="w-4 h-4" />
+                  </span>
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{c.name}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                      Speaks {getLanguageByCode(c.nativeLanguage).name}
+                    <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      Dial a Phone Number
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      Auto-detects contact & caller language
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onStartContactBridge(c, 'voice')}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <span>Translate</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShare}
+                className="w-full text-left p-3.5 rounded-2xl bg-slate-50 dark:bg-[#06142e]/85 hover:bg-slate-100 dark:hover:bg-[#0b1f44] border border-slate-200 dark:border-blue-400/20 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                    {sharedLink ? <Check className="w-4 h-4 text-emerald-400" /> : <Share2 className="w-4 h-4" />}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {sharedLink ? 'Call Link Copied!' : 'Send Free Call Link'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      Share via WhatsApp or SMS for direct calls
+                    </p>
+                  </div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            </div>
+
+            {sharedLink && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/30 flex items-center justify-between gap-2 text-[11px] text-emerald-800 dark:text-emerald-200">
+                <span className="truncate font-mono">{sharedLink}</span>
+                <Copy className="w-3.5 h-3.5 shrink-0" />
               </div>
-            ))}
+            )}
+
+            {/* Quiet unboxed summary strip */}
+            <div className="pt-2 border-t border-slate-200 dark:border-blue-400/15 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <button
+                type="button"
+                onClick={() => onNavigate('voice-profiles')}
+                className="hover:text-sky-400 transition-colors cursor-pointer"
+              >
+                {userProfile.voiceMode === 'mirror'
+                  ? activeVoice
+                    ? `OG Voice (${activeVoice.detectedPitchHz} Hz)`
+                    : 'OG Voice Mirror On'
+                  : `Studio (${userProfile.matchedPresetVoice})`}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('history')}
+                className="font-mono tabular-nums hover:text-sky-400 transition-colors cursor-pointer"
+              >
+                {calls.length} {calls.length === 1 ? 'Call' : 'Calls'} Saved
+              </button>
+              <span aria-hidden="true">·</span>
+              <span>
+                {nativeLang.name} ↔ {targetLang.code === 'auto' ? 'Auto' : targetLang.name}
+              </span>
+            </div>
+          </div>
+
+          {/* Online Friends & Favorites */}
+          <div className="tb-glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {remotePeers.length > 0 ? `Online Friends (${remotePeers.length})` : 'Quick Contacts'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('contacts')}
+                className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                See All
+              </button>
+            </div>
+
+            {remotePeers.length > 0 ? (
+              <div className="divide-y divide-slate-100 dark:divide-blue-400/15">
+                {remotePeers.map((peer) => (
+                  <div key={peer.clientId} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar src={peer.avatarUrl} name={peer.displayName} />
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white truncate">
+                          {peer.displayName}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          Speaks {getLanguageByCode(peer.nativeLanguage).name}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={peer.inCall}
+                      onClick={() => onStartWebRtcCall(peer, 'voice')}
+                      className="min-h-[38px] px-4 py-1.5 rounded-full tb-cobalt-btn disabled:opacity-50 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {peer.inCall ? 'Busy' : 'Call'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : favoriteContacts.length > 0 ? (
+              <div className="divide-y divide-slate-100 dark:divide-blue-400/15">
+                {favoriteContacts.map((c) => (
+                  <div key={c.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar src={c.avatarUrl} name={c.name} />
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white truncate">{c.name}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          Speaks {getLanguageByCode(c.nativeLanguage).name}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onStartContactBridge(c, 'voice')}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-full border border-slate-200 dark:border-blue-400/25 hover:bg-slate-100 dark:hover:bg-[#0e2249] text-xs font-medium text-slate-800 dark:text-slate-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Translate</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Import or add phone contacts to auto-detect who calls you and match their language automatically.
+              </p>
+            )}
           </div>
         </div>
-      </section>
+      </div>
     </div>
   );
 }
@@ -410,13 +583,13 @@ export function SubscriptionScreen({ currentPlan, onSelectPlan }: SubscriptionSc
         <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
           Plans & Minutes
         </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+        <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
           Simple monthly options. No real payment card is charged inside this preview.
         </p>
       </div>
 
       {confirmationNote && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300">
+        <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
           {confirmationNote}
         </div>
       )}
@@ -427,22 +600,22 @@ export function SubscriptionScreen({ currentPlan, onSelectPlan }: SubscriptionSc
           return (
             <div
               key={plan.id}
-              className={`p-5 sm:p-6 rounded-2xl border flex flex-col justify-between space-y-6 ${
+              className={`p-5 sm:p-6 rounded-3xl border flex flex-col justify-between space-y-6 ${
                 active
-                  ? 'border-blue-600 bg-white dark:bg-slate-900'
-                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                  ? 'border-sky-500 bg-white dark:bg-[#0c214a]/85'
+                  : 'border-slate-200 dark:border-blue-400/20 bg-white dark:bg-[#091834]/75'
               }`}
             >
               <div className="space-y-4">
                 <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">{plan.audience}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-300">{plan.audience}</p>
                   <h2 className="text-xl font-bold text-slate-900 dark:text-white mt-1">{plan.name}</h2>
-                  <p className="text-2xl font-display font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-2">
+                  <p className="text-2xl font-display font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400 mt-2">
                     {plan.price}
                   </p>
                 </div>
 
-                <dl className="space-y-2.5 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs">
+                <dl className="space-y-2.5 pt-4 border-t border-slate-100 dark:border-blue-400/15 text-xs">
                   <div>
                     <dt className="text-slate-500 dark:text-slate-400">Call Time</dt>
                     <dd className="font-medium text-slate-900 dark:text-slate-100 mt-0.5">{plan.minutesLimit}</dd>
@@ -466,10 +639,10 @@ export function SubscriptionScreen({ currentPlan, onSelectPlan }: SubscriptionSc
                 type="button"
                 disabled={active || updating === plan.id}
                 onClick={() => choosePlan(plan.id)}
-                className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors ${
+                className={`w-full min-h-[44px] px-4 py-2.5 rounded-full text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all ${
                   active
-                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 cursor-default'
-                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                    ? 'bg-slate-100 dark:bg-[#06132b] text-slate-500 dark:text-slate-400 cursor-default border border-slate-200 dark:border-blue-400/20'
+                    : 'tb-cobalt-btn text-white cursor-pointer'
                 }`}
               >
                 {active && <Check className="w-4 h-4" />}
@@ -506,6 +679,7 @@ interface SettingsPrivacyScreenProps {
       | 'recordCallsByDefault',
     value: boolean,
   ) => Promise<void>;
+  onOpenPlans?: () => void;
   onDeleteAccountData: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
@@ -516,6 +690,7 @@ export function SettingsPrivacyScreen({
   darkMode,
   onToggleDarkMode,
   onUpdateSetting,
+  onOpenPlans,
   onDeleteAccountData,
   onSignOut,
 }: SettingsPrivacyScreenProps) {
@@ -607,32 +782,41 @@ export function SettingsPrivacyScreen({
         <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
           Settings & Privacy
         </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+        <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
           Simple controls for sound quality, privacy, and how normal phone calls work.
         </p>
       </div>
 
       {/* Appearance & Account Info */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="p-4 sm:p-5 rounded-3xl tb-glass-card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-slate-900 dark:text-white">Screen Theme & Account</p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+          <p className="text-xs text-slate-500 dark:text-slate-300 truncate">
             Signed in as {settings.email}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          {onOpenPlans && (
+            <button
+              type="button"
+              onClick={onOpenPlans}
+              className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 dark:border-blue-400/25 text-xs font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#0e2249] whitespace-nowrap"
+            >
+              Plan: {settings.planTier.toUpperCase()}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleDarkMode}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 dark:border-blue-400/25 text-xs font-medium inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-[#0e2249] whitespace-nowrap"
           >
-            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            <span>{darkMode ? 'Light Theme' : 'Dark Theme'}</span>
+            {darkMode ? <Sun className="w-4 h-4 text-sky-400" /> : <Moon className="w-4 h-4" />}
+            <span>{darkMode ? 'Daylight Theme' : 'Midnight Blue Theme'}</span>
           </button>
           <button
             type="button"
             onClick={onSignOut}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 dark:border-blue-400/25 text-xs font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#0e2249] whitespace-nowrap"
           >
             Sign Out
           </button>
@@ -640,7 +824,7 @@ export function SettingsPrivacyScreen({
       </div>
 
       {/* Sound & Privacy Toggles */}
-      <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div className="divide-y divide-slate-100 dark:divide-blue-400/15 rounded-3xl tb-glass-card overflow-hidden">
         {toggleItems.map((item) => {
           const val = settings[item.key];
           return (
@@ -654,10 +838,10 @@ export function SettingsPrivacyScreen({
                 role="switch"
                 aria-checked={val}
                 onClick={() => onUpdateSetting(item.key, !val)}
-                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] px-5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   val
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    ? 'tb-cobalt-btn text-white'
+                    : 'bg-slate-100 dark:bg-[#06132b] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-blue-400/20'
                 }`}
               >
                 {val ? 'On' : 'Off'}
@@ -668,15 +852,15 @@ export function SettingsPrivacyScreen({
       </div>
 
       {/* Incoming SIM Call Auto-Popup & Alerts */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+      <div className="p-4 sm:p-5 rounded-3xl tb-glass-card space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <Bell className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            <Bell className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
             <div className="space-y-1 min-w-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Incoming SIM Call Auto-Popup
               </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 Automatically pop up the live translator screen when an incoming call rings via Carrier Call Forwarding or the Android app bridge.
               </p>
             </div>
@@ -686,12 +870,12 @@ export function SettingsPrivacyScreen({
             type="button"
             disabled={notifPermission === 'granted' || notifPermission === 'unsupported'}
             onClick={handleEnableNotifications}
-            className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+            className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
               notifPermission === 'granted'
-                ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
                 : notifPermission === 'denied'
-                  ? 'bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
-                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+                  ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-500/30'
+                  : 'tb-cobalt-btn text-white cursor-pointer'
             }`}
           >
             <Bell className="w-4 h-4" />
@@ -707,38 +891,38 @@ export function SettingsPrivacyScreen({
           </button>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#051024]/85 border border-slate-200 dark:border-blue-400/20 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
+            <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
               1. Carrier / Twilio Auto-Popup URL (Works Immediately in Browser)
             </p>
             {personalWebhookUrl && (
               <button
                 type="button"
                 onClick={handleCopyWebhook}
-                className="min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-h-[34px] px-3 py-1 rounded-full bg-white dark:bg-[#0b1f44] border border-slate-200 dark:border-blue-400/25 text-[11px] font-medium text-slate-700 dark:text-slate-100 inline-flex items-center gap-1.5"
               >
-                {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedWebhook ? 'Copied' : 'Copy URL'}</span>
               </button>
             )}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Forward missed or incoming mobile calls to your Twilio / SIP number configured with this Voice Webhook. When someone calls (e.g., from North India speaking Hindi), TalkBridge pops up automatically on your screen and translates both voices live:
+            Forward missed or incoming mobile calls to your Twilio / SIP number configured with this Voice Webhook. When someone calls (e.g., from North India speaking Hindi), TalkBridge pops up automatically and translates both voices live:
           </p>
-          <p className="font-mono text-[11px] text-slate-900 dark:text-slate-200 break-all bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
+          <p className="font-mono text-[11px] text-slate-900 dark:text-sky-200 break-all bg-white dark:bg-[#030b1d] p-2.5 rounded-xl border border-slate-200 dark:border-blue-400/15">
             {personalWebhookUrl || 'Loading your personal webhook URL...'}
           </p>
         </div>
 
         <div className="flex items-start gap-3 pt-1">
-          <Smartphone className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
+          <Smartphone className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
           <div className="space-y-1 min-w-0">
             <p className="text-xs font-semibold text-slate-900 dark:text-white">
               2. Direct Android SIM Ring Detection (Installed App Only)
             </p>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Regular mobile web browsers cannot detect cellular SIM rings for security. For offline SIM ring detection directly on Android, compile the Capacitor native Android service included in <code className="font-mono text-[11px] px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">/native/android/</code> into an APK and grant Phone & Screening permissions.
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Regular mobile web browsers cannot detect cellular SIM rings directly for security. For offline SIM ring detection on Android, compile the Capacitor native service in <code className="font-mono text-[11px] px-1 py-0.5 rounded bg-slate-100 dark:bg-[#06132b]">/native/android/</code> into an APK.
             </p>
           </div>
         </div>
@@ -746,14 +930,14 @@ export function SettingsPrivacyScreen({
         <button
           type="button"
           onClick={() => setShowAdvancedTelephony((s) => !s)}
-          className="pt-1 text-xs font-medium text-blue-600 dark:text-blue-400 inline-flex items-center gap-1 hover:underline"
+          className="pt-1 text-xs font-medium text-sky-600 dark:text-sky-400 inline-flex items-center gap-1 hover:underline"
         >
           <span>Advanced: Carrier Stream & Endpoint Details</span>
           {showAdvancedTelephony ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
 
         {showAdvancedTelephony && telephony && (
-          <dl className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs">
+          <dl className="pt-3 border-t border-slate-100 dark:border-blue-400/15 space-y-2 text-xs">
             <div>
               <dt className="text-slate-500 dark:text-slate-400">Twilio / SIP Voice Webhook (POST)</dt>
               <dd className="font-mono text-[11px] text-slate-900 dark:text-slate-200 break-all mt-0.5">
@@ -771,14 +955,14 @@ export function SettingsPrivacyScreen({
       </div>
 
       {/* Delete Account & Data */}
-      <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/60 space-y-4">
+      <div className="p-5 sm:p-6 rounded-3xl tb-glass-card border-red-200 dark:border-red-500/30 space-y-4">
         <div className="flex items-start gap-3">
-          <ShieldCheck className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <ShieldCheck className="w-5 h-5 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               Delete My Account & Data
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
               Permanently erase your saved voice profile, contacts, and call history.
             </p>
           </div>
@@ -788,7 +972,7 @@ export function SettingsPrivacyScreen({
           <button
             type="button"
             onClick={() => setConfirmDeleteAccount(true)}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-2"
+            className="min-h-[44px] px-5 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
             <span>Delete All My Data</span>
@@ -806,14 +990,14 @@ export function SettingsPrivacyScreen({
                   setDeleting(false);
                 }
               }}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-medium"
+              className="min-h-[44px] px-5 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
             >
               {deleting ? 'Deleting...' : 'Yes, Delete Everything'}
             </button>
             <button
               type="button"
               onClick={() => setConfirmDeleteAccount(false)}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
+              className="min-h-[44px] px-5 py-2 rounded-full border border-slate-200 dark:border-blue-400/25 text-xs font-medium"
             >
               Keep My Account
             </button>

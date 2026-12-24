@@ -1,4 +1,23 @@
-// Real-time 16kHz PCM capture + continuous streaming + 24kHz gapless PCM playback + Pitch analyzer
+// Real-time 16kHz PCM capture (with hardware-rate resampling) + gapless 24kHz PCM playback + pitch analyzer
+
+export function resampleFloat32(
+  input: Float32Array,
+  fromRate: number,
+  toRate: number,
+): Float32Array {
+  if (fromRate === toRate || input.length === 0) return input;
+  const ratio = fromRate / toRate;
+  const outLength = Math.max(1, Math.floor(input.length / ratio));
+  const output = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const srcPos = i * ratio;
+    const i0 = Math.floor(srcPos);
+    const i1 = Math.min(input.length - 1, i0 + 1);
+    const frac = srcPos - i0;
+    output[i] = input[i0] + (input[i1] - input[i0]) * frac;
+  }
+  return output;
+}
 
 export function float32ToInt16Base64(float32: Float32Array): string {
   const int16 = new Int16Array(float32.length);
@@ -47,10 +66,45 @@ export class PcmPlaybackScheduler {
   private activeSources = new Set<AudioBufferSourceNode>();
   private gainNode: GainNode | null = null;
   private muted = false;
-  private pendingChunks: Array<{ base64: string; onVolume?: (rms: number) => void }> = [];
+  private pendingChunks: Array<{
+    base64: string;
+    onVolume?: (rms: number) => void;
+    streamTag?: string;
+  }> = [];
   private ensuringPromise: Promise<void> | null = null;
+  private lastStreamTag: string | null = null;
+  private lastChunkEnqueuedAt = 0;
+  private gestureAttached = false;
+  private onBlockedChange?: ((blocked: boolean) => void) | null;
+
+  public setBlockedListener(cb: ((blocked: boolean) => void) | null) {
+    this.onBlockedChange = cb;
+  }
+
+  public isSuspended(): boolean {
+    return this.ctx?.state === 'suspended';
+  }
+
+  private attachGestureUnlock() {
+    if (this.gestureAttached || typeof document === 'undefined') return;
+    this.gestureAttached = true;
+    const unlock = () => {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx
+          .resume()
+          .then(() => {
+            this.onBlockedChange?.(false);
+            this.flushPending();
+          })
+          .catch(() => {});
+      }
+    };
+    document.addEventListener('pointerdown', unlock, { passive: true });
+    document.addEventListener('keydown', unlock, { passive: true });
+  }
 
   public async ensureContext(sinkId?: string) {
+    this.attachGestureUnlock();
     if (this.ensuringPromise && !sinkId) {
       return this.ensuringPromise;
     }
@@ -61,11 +115,17 @@ export class PcmPlaybackScheduler {
         this.gainNode = this.ctx.createGain();
         this.gainNode.gain.value = this.muted ? 0 : 1;
         this.gainNode.connect(this.ctx.destination);
-        this.nextStartTime = this.ctx.currentTime + 0.08;
+        this.nextStartTime = this.ctx.currentTime + 0.06;
       }
       if (this.ctx.state === 'suspended') {
-        await this.ctx.resume();
+        try {
+          await this.ctx.resume();
+        } catch {
+          // Will unlock on next user gesture
+        }
       }
+      this.onBlockedChange?.(this.ctx.state === 'suspended');
+
       if (
         sinkId &&
         'setSinkId' in this.ctx &&
@@ -93,7 +153,7 @@ export class PcmPlaybackScheduler {
     if (!this.ctx || this.ctx.state !== 'running' || !this.gainNode) return;
     while (this.pendingChunks.length > 0) {
       const next = this.pendingChunks.shift()!;
-      this.scheduleSync(next.base64, next.onVolume);
+      this.scheduleSync(next.base64, next.onVolume, next.streamTag);
     }
   }
 
@@ -106,26 +166,72 @@ export class PcmPlaybackScheduler {
 
   public isPlaying(): boolean {
     if (!this.ctx || this.ctx.state !== 'running') return false;
-    return this.activeSources.size > 0 || this.ctx.currentTime < this.nextStartTime - 0.01;
+    return this.activeSources.size > 0 && this.ctx.currentTime < this.nextStartTime + 0.04;
   }
 
-  public enqueueBase64Pcm(base64: string, onVolume?: (rms: number) => void) {
+  public enqueueBase64Pcm(
+    base64: string,
+    onVolume?: (rms: number) => void,
+    streamTag?: string,
+  ) {
+    const nowMs = Date.now();
+    // Anti-interleave guard: never mix chunks from two competing speaker streams mid-burst
+    if (
+      streamTag &&
+      this.lastStreamTag &&
+      streamTag !== this.lastStreamTag &&
+      nowMs - this.lastChunkEnqueuedAt < 450 &&
+      this.isPlaying()
+    ) {
+      return;
+    }
+
     if (!this.ctx || this.ctx.state !== 'running' || !this.gainNode) {
-      this.pendingChunks.push({ base64, onVolume });
+      if (this.pendingChunks.length >= 24) {
+        this.pendingChunks.shift();
+      }
+      this.pendingChunks.push({ base64, onVolume, streamTag });
+      if (this.ctx?.state === 'suspended') {
+        this.onBlockedChange?.(true);
+      }
       void this.ensureContext();
       return;
     }
-    this.scheduleSync(base64, onVolume);
+    this.scheduleSync(base64, onVolume, streamTag);
   }
 
-  private scheduleSync(base64: string, onVolume?: (rms: number) => void) {
+  private scheduleSync(
+    base64: string,
+    onVolume?: (rms: number) => void,
+    streamTag?: string,
+  ) {
     if (!this.ctx || !this.gainNode) return;
 
     const float32 = base64ToInt16Float32(base64);
     if (float32.length === 0) return;
 
+    const rms = computeRms(float32);
+    if (rms < 0.0012) {
+      if (onVolume) onVolume(0);
+      return;
+    }
+
+    this.lastStreamTag = streamTag || null;
+    this.lastChunkEnqueuedAt = Date.now();
+
     if (onVolume) {
-      onVolume(computeRms(float32));
+      onVolume(rms);
+    }
+
+    const now = this.ctx.currentTime;
+    const isNewBurst = this.nextStartTime < now + 0.01;
+    if (isNewBurst) {
+      // Smooth 2ms edge ramp on burst onset to eliminate initial DAC click
+      const rampSamples = Math.min(48, float32.length);
+      for (let i = 0; i < rampSamples; i++) {
+        float32[i] *= i / rampSamples;
+      }
+      this.nextStartTime = now + 0.06;
     }
 
     const buffer = this.ctx.createBuffer(1, float32.length, 24000);
@@ -135,11 +241,6 @@ export class PcmPlaybackScheduler {
     source.buffer = buffer;
     source.connect(this.gainNode);
 
-    const now = this.ctx.currentTime;
-    // Use an 80ms jitter buffer when starting a new speech burst so packets don't underrun
-    if (this.nextStartTime < now + 0.01) {
-      this.nextStartTime = now + 0.08;
-    }
     source.start(this.nextStartTime);
     this.nextStartTime += buffer.duration;
 
@@ -162,6 +263,7 @@ export class PcmPlaybackScheduler {
     if (this.ctx) {
       this.nextStartTime = this.ctx.currentTime;
     }
+    this.lastStreamTag = null;
   }
 
   public dispose() {
@@ -180,12 +282,49 @@ export interface MicCaptureController {
   getStream: () => MediaStream;
 }
 
+export function estimateFramePitchHz(samples: Float32Array, sampleRate = 16000): number | null {
+  if (computeRms(samples) < 0.012) return null;
+  const minLag = Math.floor(sampleRate / 340);
+  const maxLag = Math.floor(sampleRate / 75);
+  if (maxLag >= samples.length) return null;
+
+  let bestLag = -1;
+  let bestCorr = 0;
+  let energy = 0;
+  for (let i = 0; i < samples.length - maxLag; i++) {
+    energy += samples[i] * samples[i];
+  }
+  if (energy <= 0.0001) return null;
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let corr = 0;
+    for (let i = 0; i < samples.length - lag; i++) {
+      corr += samples[i] * samples[i + lag];
+    }
+    if (corr > bestCorr) {
+      bestCorr = corr;
+      bestLag = lag;
+    }
+  }
+
+  if (bestLag <= 0 || bestCorr / energy < 0.35) return null;
+  return Math.round(sampleRate / bestLag);
+}
+
+// Reusable silent 16kHz PCM frame (~128ms = 2048 Int16 samples = 4096 bytes) so VAD stays clocked smoothly
+const SILENT_FRAME_BASE64 = float32ToInt16Base64(new Float32Array(2048));
+
 export async function startMicPcmCapture(options: {
   echoCancellation: boolean;
   noiseSuppression: boolean;
   deviceId?: string;
   shouldSuppressInput?: () => boolean;
-  onAudioChunk: (base64Pcm16k: string, rms: number, speechActive: boolean) => void;
+  onAudioChunk: (
+    base64Pcm16k: string,
+    rms: number,
+    speechActive: boolean,
+    pitchHz: number | null,
+  ) => void;
 }): Promise<MicCaptureController> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
@@ -202,38 +341,49 @@ export async function startMicPcmCapture(options: {
   if (ctx.state === 'suspended') {
     await ctx.resume();
   }
+
+  const bufferSize = ctx.sampleRate > 32000 ? 4096 : 2048;
   const source = ctx.createMediaStreamSource(stream);
-  // 2048 samples @ 16kHz = 128ms smooth streaming frame without excessive WS overhead
-  const processor = ctx.createScriptProcessor(2048, 1, 1);
+  const processor = ctx.createScriptProcessor(bufferSize, 1, 1);
 
   const silentGain = ctx.createGain();
   silentGain.gain.value = 0;
 
   let isMuted = false;
-  let lastUiNotify = 0;
+  let stopped = false;
+
+  // Keep strong references on window/controller so Chromium GC never pauses onaudioprocess mid-call
+  const gcPin = { ctx, source, processor, silentGain };
 
   processor.onaudioprocess = (event) => {
+    if (stopped) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
     if (isMuted) {
-      options.onAudioChunk('', 0, false);
-      return;
-    }
-    const input = event.inputBuffer.getChannelData(0);
-    const rms = computeRms(input);
-    const speechActive = rms >= 0.006;
-
-    // Suppress speaker echo in single-device bridge mode while translated voice plays
-    if (options.shouldSuppressInput?.() && rms < 0.045) {
-      options.onAudioChunk('', rms, false);
+      options.onAudioChunk('', 0, false, null);
       return;
     }
 
-    // Stream continuous PCM frames so Gemini Live server VAD never clips soft syllables
-    const base64 = float32ToInt16Base64(input);
-    const now = performance.now();
-    if (now - lastUiNotify >= 60 || base64) {
-      lastUiNotify = now;
-      options.onAudioChunk(base64, rms, speechActive);
+    const rawInput = event.inputBuffer.getChannelData(0);
+    // Resample to exact 16kHz if OS/Bluetooth forced 44.1kHz or 48kHz AudioContext
+    const samples16k =
+      ctx.sampleRate !== 16000 ? resampleFloat32(rawInput, ctx.sampleRate, 16000) : rawInput;
+
+    const rms = computeRms(samples16k);
+    const speechActive = rms >= 0.005;
+
+    // In speakerphone mode while audio is playing, keep 16kHz stream clocked cleanly with silence
+    // if sound is quieter than speaker bleed threshold (0.025), while allowing clear barge-in speech (>= 0.025)
+    if (options.shouldSuppressInput?.() && rms < 0.025) {
+      options.onAudioChunk(SILENT_FRAME_BASE64, rms, false, null);
+      return;
     }
+
+    const pitchHz = speechActive ? estimateFramePitchHz(samples16k, 16000) : null;
+    const base64 = float32ToInt16Base64(samples16k);
+    options.onAudioChunk(base64, rms, speechActive, pitchHz);
   };
 
   source.connect(processor);
@@ -242,6 +392,9 @@ export async function startMicPcmCapture(options: {
 
   return {
     stop: () => {
+      stopped = true;
+      void gcPin;
+      processor.onaudioprocess = null;
       processor.disconnect();
       source.disconnect();
       silentGain.disconnect();

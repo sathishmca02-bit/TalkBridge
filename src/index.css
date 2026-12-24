@@ -27,6 +27,69 @@
   }
 }
 
+/* Signature Midnight Cobalt Canvas & Glass Surfaces */
+.tb-app-bg {
+  background-color: #f4f7fb;
+}
+
+.dark .tb-app-bg {
+  background-color: #030b1d;
+  background-image:
+    radial-gradient(ellipse 68% 45% at 78% 10%, rgba(0, 128, 255, 0.36), transparent 62%),
+    radial-gradient(ellipse 52% 40% at 15% 88%, rgba(14, 165, 233, 0.16), transparent 64%),
+    linear-gradient(180deg, #040d22 0%, #020816 100%);
+  background-attachment: fixed;
+}
+
+.tb-cobalt-btn {
+  background-image: linear-gradient(100deg, #0284c7 0%, #0066ff 48%, #38bdf8 100%);
+  box-shadow: 0 8px 26px rgba(0, 118, 255, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.tb-cobalt-btn:hover {
+  filter: brightness(1.06);
+}
+
+.tb-glass-card {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(203, 213, 225, 0.9);
+}
+
+.dark .tb-glass-card {
+  background: rgba(9, 24, 52, 0.72);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(96, 165, 250, 0.2);
+}
+
+@keyframes tb-orb-spin-kf {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tb-orb-pulse-kf {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.85;
+  }
+}
+
+.tb-orb-spin {
+  animation: tb-orb-spin-kf 16s linear infinite;
+}
+
+.tb-orb-pulse {
+  animation: tb-orb-pulse-kf 2.2s ease-in-out infinite;
+}
+
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }

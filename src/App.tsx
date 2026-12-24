@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
-  CreditCard,
   Globe,
   History,
   Home,
-  Mic,
   PhoneCall,
   Settings,
   Users,
@@ -75,7 +73,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [screen, setScreen] = useState<AppScreen>('splash');
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(true);
 
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [privateSettings, setPrivateSettings] = useState<PrivateSettings | null>(null);
@@ -604,8 +602,8 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
-        <p className="text-sm text-slate-500">Loading TalkBridge AI...</p>
+      <div className="min-h-screen bg-slate-50 dark:tb-app-bg flex items-center justify-center">
+        <p className="text-sm text-slate-500 dark:text-sky-200/80">Loading TalkBridge AI...</p>
       </div>
     );
   }
@@ -646,6 +644,7 @@ export default function App() {
       <ActiveCallScreen
         session={activeCall}
         userProfile={userProfile}
+        activeVoiceProfile={voiceProfiles.find((vp) => vp.status === 'active') || null}
         privateSettings={privateSettings}
         wsRef={wsRef}
         wsConnected={wsConnected}
@@ -656,27 +655,32 @@ export default function App() {
 
   const navItems: Array<{ id: AppScreen; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'dashboard', label: 'Home', icon: Home },
-    { id: 'contacts', label: 'Dial & Contacts', icon: Users },
+    { id: 'contacts', label: 'Phone & Contacts', icon: Users },
     { id: 'languages', label: 'Languages', icon: Globe },
-    { id: 'voice-enrollment', label: 'Record Voice', icon: Mic },
-    { id: 'voice-profiles', label: 'Your Voice', icon: Volume2 },
+    { id: 'voice-profiles', label: 'My Voice', icon: Volume2 },
     { id: 'history', label: 'Past Calls', icon: History },
-    { id: 'subscription', label: 'Plans', icon: CreditCard },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  const mobileTabs = [
-    { ...navItems[0], label: 'Home' },
-    { ...navItems[1], label: 'Dial' },
-    { ...navItems[2], label: 'Languages' },
-    { ...navItems[5], label: 'History' },
-    { ...navItems[7], label: 'Settings' },
+  const mobileTabs: Array<{ id: AppScreen; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'dashboard', label: 'Home', icon: Home },
+    { id: 'contacts', label: 'Phone', icon: Users },
+    { id: 'voice-profiles', label: 'My Voice', icon: Volume2 },
+    { id: 'history', label: 'History', icon: History },
+    { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
+  const activeScreenTitle =
+    screen === 'voice-enrollment'
+      ? 'Record Voice Sample'
+      : screen === 'subscription'
+        ? 'Plans & Minutes'
+        : navItems.find((n) => n.id === screen)?.label || 'Home';
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row overflow-x-hidden">
+    <div className="min-h-screen bg-slate-50 dark:tb-app-bg text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row overflow-x-hidden">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 px-4 py-6 justify-between">
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white dark:bg-[#051026]/90 backdrop-blur-md border-r border-slate-200 dark:border-blue-400/15 px-4 py-6 justify-between">
         <div className="space-y-6">
           <div className="px-3">
             <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
@@ -687,16 +691,19 @@ export default function App() {
           <nav className="space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
-              const active = screen === item.id;
+              const active =
+                screen === item.id ||
+                (item.id === 'voice-profiles' && screen === 'voice-enrollment') ||
+                (item.id === 'settings' && screen === 'subscription');
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setScreen(item.id)}
-                  className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap ${
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-blue-50 dark:bg-[#0e2550] text-blue-700 dark:text-sky-300 border border-transparent dark:border-blue-400/20'
+                      : 'text-slate-600 dark:text-slate-300/80 hover:bg-slate-50 dark:hover:bg-[#0a1b3d] hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -707,53 +714,57 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="px-3 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setScreen('subscription')}
+          className="px-3 pt-4 border-t border-slate-100 dark:border-blue-400/15 flex items-center gap-3 text-left hover:opacity-80 transition-opacity"
+        >
           <Avatar src={userProfile.avatarUrl} name={userProfile.displayName} size="sm" />
           <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
               {userProfile.displayName}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {privateSettings.planTier.toUpperCase()} Plan
+              {privateSettings.planTier.toUpperCase()} Plan · Manage →
             </p>
           </div>
-        </div>
+        </button>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen min-w-0">
         {/* Top Bar Contract: compact <= 48px on mobile */}
-        <header className="sticky top-0 z-30 h-12 sm:h-14 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-12 sm:h-14 bg-white/90 dark:bg-[#040e22]/80 backdrop-blur-md border-b border-slate-200 dark:border-blue-400/15 px-4 sm:px-6 flex items-center justify-between gap-4">
           <span className="font-display text-base font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0 lg:hidden">
             TalkBridge AI
           </span>
-          <span className="hidden lg:inline text-sm font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-            {navItems.find((n) => n.id === screen)?.label || 'Workspace'}
+          <span className="hidden lg:inline text-sm font-medium text-slate-500 dark:text-slate-300 whitespace-nowrap shrink-0">
+            {screen === 'dashboard' ? 'Call Translator' : activeScreenTitle}
           </span>
 
-          <div className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-500 dark:text-slate-400">
+          <div className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-500 dark:text-slate-300">
             <button type="button" onClick={() => setScreen('languages')} className="hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
               Languages
             </button>
             <button type="button" onClick={() => setScreen('voice-profiles')} className="hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
-              Voices
+              My Voice
             </button>
             <button type="button" onClick={() => setScreen('subscription')} className="hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
-              Billing
+              Plans
             </button>
           </div>
 
           <button
             type="button"
             onClick={handleStartQuickCompanion}
-            className="min-h-[36px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[36px] sm:min-h-[40px] px-3.5 sm:px-4 py-1.5 rounded-full tb-cobalt-btn text-white text-xs font-medium inline-flex items-center gap-1.5 transition-opacity hover:opacity-95 whitespace-nowrap shrink-0"
           >
             <PhoneCall className="w-3.5 h-3.5" />
-            <span>Translate Call</span>
+            <span>Start Translator</span>
           </button>
         </header>
 
-        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 pb-20 lg:pb-10">
+        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-6 pb-20 lg:pb-10">
           {screen === 'dashboard' && (
             <DashboardScreen
               userProfile={userProfile}
@@ -771,8 +782,16 @@ export default function App() {
                 });
                 setUserProfile((p) => (p ? { ...p, nativeLanguage: nextNat, targetLanguage: nextTgt } : p));
               }}
+              onChangeLanguages={async (nativeLang, targetLang) => {
+                await updateUserProfileFields(firebaseUser.uid, {
+                  nativeLanguage: nativeLang,
+                  targetLanguage: targetLang,
+                });
+                setUserProfile((p) => (p ? { ...p, nativeLanguage: nativeLang, targetLanguage: targetLang } : p));
+              }}
               onStartQuickBridge={handleStartQuickBridge}
               onStartQuickCompanion={handleStartQuickCompanion}
+              onStartCompanionCall={handleStartCompanionCall}
               onShareRoomLink={handleShareRoomLink}
               onStartWebRtcCall={handleStartWebRtcCall}
               onStartContactBridge={handleStartContactBridge}
@@ -883,11 +902,15 @@ export default function App() {
           {screen === 'voice-profiles' && (
             <VoiceProfileManagementScreen
               uid={firebaseUser.uid}
+              nativeLanguage={userProfile.nativeLanguage}
+              targetLanguage={userProfile.targetLanguage}
               profiles={voiceProfiles}
               voiceMode={userProfile.voiceMode}
               matchedPresetVoice={userProfile.matchedPresetVoice}
               voicesCatalog={voicesCatalog}
               capabilities={capabilities}
+              wsRef={wsRef}
+              wsConnected={wsConnected}
               onUpdateVoicePreference={async (mode: VoiceMode, presetVoice: string) => {
                 await updateUserProfileFields(firebaseUser.uid, {
                   voiceMode: mode,
@@ -931,6 +954,7 @@ export default function App() {
                 await updatePrivateSettingsFields(firebaseUser.uid, { [key]: value });
                 setPrivateSettings((s) => (s ? { ...s, [key]: value } : s));
               }}
+              onOpenPlans={() => setScreen('subscription')}
               onDeleteAccountData={async () => {
                 await deleteAllUserData(firebaseUser.uid);
                 await logOut();
@@ -946,10 +970,13 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom Tab Bar (Thumb Zone, compact <= 15% cap) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 h-14 pb-safe">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#040e22]/92 backdrop-blur-md border-t border-slate-200 dark:border-blue-400/15 grid grid-cols-5 h-14 pb-safe">
         {mobileTabs.map((item) => {
           const Icon = item.icon;
-          const active = screen === item.id;
+          const active =
+            screen === item.id ||
+            (item.id === 'voice-profiles' && screen === 'voice-enrollment') ||
+            (item.id === 'settings' && screen === 'subscription');
           return (
             <button
               key={item.id}
@@ -957,7 +984,7 @@ export default function App() {
               onClick={() => setScreen(item.id)}
               className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
                 active
-                  ? 'text-blue-600 dark:text-blue-400'
+                  ? 'text-blue-600 dark:text-sky-400'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >

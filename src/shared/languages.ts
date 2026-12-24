@@ -154,3 +154,28 @@ export function getLanguageByCode(code: string): SupportedLanguage {
     SUPPORTED_LANGUAGES.find((l) => l.code === code) ?? SUPPORTED_LANGUAGES[0]
   );
 }
+
+const LANGUAGE_FLAGS: Record<string, string> = {
+  ta: '🇮🇳',
+  hi: '🇮🇳',
+  te: '🇮🇳',
+  ml: '🇮🇳',
+  kn: '🇮🇳',
+  bn: '🇮🇳',
+  en: '🇺🇸',
+  ja: '🇯🇵',
+  zh: '🇨🇳',
+  ar: '🇸🇦',
+  fr: '🇫🇷',
+  de: '🇩🇪',
+  es: '🇪🇸',
+  pt: '🇧🇷',
+  ru: '🇷🇺',
+  ko: '🇰🇷',
+  auto: '🌐',
+};
+
+export function getLanguageFlag(code: string): string {
+  return LANGUAGE_FLAGS[code] ?? '🌐';
+}
+
