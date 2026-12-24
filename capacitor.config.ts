@@ -7,9 +7,13 @@ const config = {
     iosScheme: 'https',
   },
   plugins: {
+    SystemBars: {
+      insetsHandling: 'native',
+      style: 'DARK',
+    },
     SplashScreen: {
       launchAutoHide: true,
-      backgroundColor: '#020617',
+      backgroundColor: '#040d22',
     },
   },
 };

@@ -22,6 +22,7 @@ import {
   logOut,
   saveCompletedCall,
   saveContactDoc,
+  classifyAuthError,
   signInWithGoogle,
   updatePrivateSettingsFields,
   updateUserProfileFields,
@@ -170,10 +171,14 @@ export default function App() {
       setFirebaseUser(user);
       if (user) {
         try {
+          setAuthError(null);
           await loadWorkspaceData(user);
           setScreen((prev) => (prev === 'splash' || prev === 'auth' ? 'dashboard' : prev));
         } catch (err) {
-          console.error('Failed loading user data:', err);
+          console.error('[TalkBridgeAuth] Failed loading user workspace data:', err instanceof Error ? err.message : String(err));
+          setAuthError(
+            'Signed in with Google, but failed to load your TalkBridge profile. Please check your internet connection and Firebase permissions.',
+          );
         }
       } else {
         setUserProfile(null);
@@ -389,7 +394,8 @@ export default function App() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in was cancelled or blocked.');
+      const classified = classifyAuthError(err);
+      setAuthError(classified.message);
     } finally {
       setAuthLoading(false);
     }

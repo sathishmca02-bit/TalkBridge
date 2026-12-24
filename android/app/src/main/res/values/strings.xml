@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TalkBridge AI</string>
+    <string name="title_activity_main">TalkBridge AI</string>
+    <string name="package_name">ai.talkbridge.mobile</string>
+    <string name="custom_url_scheme">ai.talkbridge.mobile</string>
+    <string name="google_web_client_id" translatable="false">909664604997-8fqrp384n3pjrv4orq9sspe1pqs9viha.apps.googleusercontent.com</string>
+</resources>

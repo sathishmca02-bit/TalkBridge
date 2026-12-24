@@ -1,10 +1,13 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -37,9 +40,285 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const googleAuthProvider = new GoogleAuthProvider();
+googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-export const logOut = () => signOut(auth);
+export interface TalkBridgeAuthDiagnostics {
+  packageName: string;
+  sha1: string;
+  sha256: string;
+  playServicesAvailable: boolean;
+  playServicesStatusCode: number;
+  hasDefaultWebClientId: boolean;
+  hasGoogleWebClientId: boolean;
+  networkAvailable: boolean;
+}
+
+interface NativeGoogleSignInResult {
+  idToken: string;
+  email?: string;
+  displayName?: string;
+  profilePictureUri?: string;
+  provider?: string;
+}
+
+interface TalkBridgeAuthNativePlugin {
+  signInWithGoogle(options: { serverClientId?: string }): Promise<NativeGoogleSignInResult>;
+  signOut(): Promise<{ cleared: boolean }>;
+  getDiagnostics(): Promise<TalkBridgeAuthDiagnostics>;
+}
+
+const talkBridgeAuth = registerPlugin<TalkBridgeAuthNativePlugin>('TalkBridgeAuth');
+
+export class TalkBridgeAuthError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'TalkBridgeAuthError';
+    this.code = code;
+  }
+}
+
+export async function getAuthDiagnostics(): Promise<TalkBridgeAuthDiagnostics | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await talkBridgeAuth.getDiagnostics();
+  } catch (err) {
+    console.warn('[TalkBridgeAuth] Failed reading native diagnostics:', err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+function extractRawErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    return String((err as { code?: unknown }).code || '').trim();
+  }
+  return '';
+}
+
+function extractRawErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    return String((err as { message?: unknown }).message || '');
+  }
+  return String(err || '');
+}
+
+export function classifyAuthError(err: unknown): TalkBridgeAuthError {
+  if (err instanceof TalkBridgeAuthError) return err;
+
+  const code = extractRawErrorCode(err);
+  const message = extractRawErrorMessage(err);
+  const lower = `${code} ${message}`.toLowerCase();
+
+  if (
+    code === 'USER_CANCELLED' ||
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    lower.includes('cancel')
+  ) {
+    return new TalkBridgeAuthError('USER_CANCELLED', 'Google Sign-In was cancelled. Tap Continue with Google to try again.');
+  }
+
+  if (
+    code === 'IN_PROGRESS'
+  ) {
+    return new TalkBridgeAuthError('IN_PROGRESS', 'Google Sign-In is already open. Please complete or close the active prompt.');
+  }
+
+  if (
+    code === 'DEVELOPER_ERROR' ||
+    lower.includes('12500') ||
+    lower.includes('28444') ||
+    lower.includes('developer_error') ||
+    lower.includes('sha-1') ||
+    lower.includes('sha1')
+  ) {
+    return new TalkBridgeAuthError(
+      'DEVELOPER_ERROR',
+      message ||
+        'Google Sign-In configuration error (DEVELOPER_ERROR / 12500). Ensure Android app ai.talkbridge.mobile and its SHA-1 certificate fingerprint are registered in Firebase / Google Cloud Console.',
+    );
+  }
+
+  if (
+    code === 'INVALID_OAUTH_CLIENT' ||
+    code === 'auth/invalid-oauth-client-id' ||
+    lower.includes('invalid_client') ||
+    lower.includes('invalid audience')
+  ) {
+    return new TalkBridgeAuthError(
+      'INVALID_OAUTH_CLIENT',
+      'Invalid Google OAuth client configuration. Verify the Web OAuth Client ID matches your Firebase project.',
+    );
+  }
+
+  if (
+    code === 'PLAY_SERVICES_UNAVAILABLE' ||
+    lower.includes('play services')
+  ) {
+    return new TalkBridgeAuthError(
+      'PLAY_SERVICES_UNAVAILABLE',
+      message || 'Google Play Services is unavailable or outdated on this device. Please update Google Play Services and retry.',
+    );
+  }
+
+  if (
+    code === 'NETWORK_ERROR' ||
+    code === 'auth/network-request-failed' ||
+    lower.includes('network') ||
+    lower.includes('offline') ||
+    lower.includes('timeout')
+  ) {
+    return new TalkBridgeAuthError(
+      'NETWORK_ERROR',
+      'Network unavailable during Google Sign-In. Check your internet connection and try again.',
+    );
+  }
+
+  if (code === 'NO_CREDENTIAL') {
+    return new TalkBridgeAuthError(
+      'NO_CREDENTIAL',
+      message ||
+        'No Google account available for sign-in on this device. Add a Google account in device Settings and verify ai.talkbridge.mobile SHA-1 registration in Firebase.',
+    );
+  }
+
+  if (code === 'PROVIDER_CONFIG_ERROR' || code === 'UNSUPPORTED') {
+    return new TalkBridgeAuthError(
+      code,
+      message || 'Google Sign-In is not supported or properly configured on this device.',
+    );
+  }
+
+  if (code === 'INTERRUPTED') {
+    return new TalkBridgeAuthError(
+      'INTERRUPTED',
+      'Google Sign-In was interrupted. Please tap Continue with Google again.',
+    );
+  }
+
+  if (code === 'auth/invalid-credential') {
+    return new TalkBridgeAuthError(
+      'auth/invalid-credential',
+      'Firebase rejected the Google credential. Confirm Google Sign-In is enabled in Firebase Authentication and the Web OAuth Client ID matches.',
+    );
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return new TalkBridgeAuthError(
+      'auth/operation-not-allowed',
+      'Google Sign-In is disabled in Firebase Authentication. Enable the Google provider in Firebase Console.',
+    );
+  }
+
+  if (code === 'auth/unauthorized-domain') {
+    return new TalkBridgeAuthError(
+      'auth/unauthorized-domain',
+      'This domain is not authorized for Google Sign-In in Firebase Authentication settings.',
+    );
+  }
+
+  if (code === 'auth/user-disabled') {
+    return new TalkBridgeAuthError(
+      'auth/user-disabled',
+      'This Google account has been disabled in TalkBridge AI.',
+    );
+  }
+
+  if (code === 'auth/account-exists-with-different-credential') {
+    return new TalkBridgeAuthError(
+      'auth/account-exists-with-different-credential',
+      'An account already exists with the same email using a different sign-in method.',
+    );
+  }
+
+  if (code === 'auth/popup-blocked') {
+    return new TalkBridgeAuthError(
+      'auth/popup-blocked',
+      'Sign-in popup was blocked by the browser. Allow popups for this site and try again.',
+    );
+  }
+
+  return new TalkBridgeAuthError(
+    code || 'SIGN_IN_FAILED',
+    message || 'Google Sign-In failed. Please try again.',
+  );
+}
+
+let inFlightGoogleSignIn: Promise<UserCredential> | null = null;
+
+export const signInWithGoogle = async (): Promise<UserCredential> => {
+  if (inFlightGoogleSignIn) {
+    console.info('[TalkBridgeAuth] Reusing active Google Sign-In request.');
+    return inFlightGoogleSignIn;
+  }
+
+  const run = async (): Promise<UserCredential> => {
+    const platform = Capacitor.getPlatform();
+    const isNative = Capacitor.isNativePlatform();
+    console.info(`[TalkBridgeAuth] Starting Google Sign-In (platform=${platform}, native=${isNative}).`);
+
+    try {
+      if (isNative) {
+        const nativeResult = await talkBridgeAuth.signInWithGoogle({
+          serverClientId: firebaseConfig.oAuthClientId,
+        });
+
+        if (!nativeResult?.idToken) {
+          throw new TalkBridgeAuthError(
+            'SIGN_IN_FAILED',
+            'Google Sign-In did not return an ID token. Please try again.',
+          );
+        }
+
+        // Never log nativeResult.idToken
+        console.info(
+          `[TalkBridgeAuth] Native Google credential received (provider=${nativeResult.provider || 'credential_manager'}). Exchanging with Firebase...`,
+        );
+
+        const credential = GoogleAuthProvider.credential(nativeResult.idToken);
+        const userCredential = await signInWithCredential(auth, credential);
+
+        console.info(
+          `[TalkBridgeAuth] Firebase sign-in succeeded (uid=${userCredential.user.uid}, emailVerified=${userCredential.user.emailVerified}).`,
+        );
+        return userCredential;
+      }
+
+      const userCredential = await signInWithPopup(auth, googleAuthProvider);
+      console.info(
+        `[TalkBridgeAuth] Web Firebase sign-in succeeded (uid=${userCredential.user.uid}, emailVerified=${userCredential.user.emailVerified}).`,
+      );
+      return userCredential;
+    } catch (err) {
+      const classified = classifyAuthError(err);
+      console.error(
+        `[TalkBridgeAuth] Google Sign-In failed (platform=${platform}, code=${classified.code}, message=${classified.message})`,
+      );
+      throw classified;
+    }
+  };
+
+  inFlightGoogleSignIn = run().finally(() => {
+    inFlightGoogleSignIn = null;
+  });
+
+  return inFlightGoogleSignIn;
+};
+
+export const logOut = async (): Promise<void> => {
+  await signOut(auth);
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await talkBridgeAuth.signOut();
+    } catch (err) {
+      console.warn(
+        '[TalkBridgeAuth] Native credential state clear failed:',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+};
 
 export enum OperationType {
   CREATE = 'create',
@@ -201,6 +480,14 @@ export async function ensureUserDocuments(user: User): Promise<{
     const privSnap = await getDoc(doc(db, 'users', uid, 'private', 'profile'));
     if (privSnap.exists()) {
       settingsData = privSnap.data() as PrivateSettings;
+      if (!settingsData.email && user.email) {
+        const nextEmail = user.email.slice(0, 160);
+        await updateDoc(doc(db, 'users', uid, 'private', 'profile'), {
+          email: nextEmail,
+          updatedAt: serverTimestamp(),
+        });
+        settingsData = { ...settingsData, email: nextEmail };
+      }
     } else {
       const freshSettings = {
         uid,
